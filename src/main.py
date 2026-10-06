@@ -2,8 +2,6 @@
 
 Logs in (password, then the Login OTP typed at the terminal), then saves the
 accounts and statements pages to output/ so their real markup can be read."""
-import re
-
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from . import browser, config, login
@@ -29,7 +27,8 @@ def run() -> None:
         page.wait_for_timeout(5000)
         _save(page, "debug_accounts.html")
 
-        statements = page.get_by_text(re.compile(r"^\s*statements\s*$", re.I)).first
+        # Angular Material tab: <div class="mat-tab-label ..."> with the label text.
+        statements = page.locator(".mat-tab-label", has_text="STATEMENTS").first
         try:
             statements.click(timeout=10000)
             page.wait_for_timeout(4000)
