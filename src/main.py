@@ -4,7 +4,7 @@ Logs in (password, then the Login OTP typed at the terminal), then saves the
 accounts and statements pages to output/ so their real markup can be read."""
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
-from . import browser, config, login
+from . import browser, config, login, transactions
 
 
 def _save(page: Page, name: str) -> None:
@@ -35,6 +35,9 @@ def run() -> None:
         except PlaywrightTimeoutError:
             print("Statements tab not found; saving the page as it is.")
         _save(page, "debug_statements.html")
+
+        print()
+        transactions.print_table(transactions.parse_rows(page))
 
         context.close()
         b.close()
