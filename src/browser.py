@@ -7,7 +7,7 @@ _DESKTOP_USER_AGENT = (
 
 
 def launch(playwright: Playwright) -> Browser:
-    return playwright.chromium.launch(headless=True, channel="chromium")
+    return playwright.chromium.launch(headless=False)
 
 
 def new_page(browser: Browser):
