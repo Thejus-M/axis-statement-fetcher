@@ -84,10 +84,10 @@ def write_balance(last4: str, balance: float | None) -> None:
     (config.OUTPUT_DIR / BALANCES_FILE).write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
 
-def write_status(stage: str, message: str = "") -> None:
+def write_status(stage: str, message: str = "", digits: int | None = None) -> None:
     config.OUTPUT_DIR.mkdir(exist_ok=True)
-    (config.OUTPUT_DIR / STATUS_FILE).write_text(
-        json.dumps({"stage": stage, "message": message, "qr": "", "card": "", "step": "",
-                    "updated": datetime.now().isoformat(timespec="seconds")}, indent=2),
-        encoding="utf-8",
-    )
+    status = {"stage": stage, "message": message, "qr": "", "card": "", "step": "",
+              "updated": datetime.now().isoformat(timespec="seconds")}
+    if digits is not None:
+        status["digits"] = digits  # how many OTP boxes the widget should show
+    (config.OUTPUT_DIR / STATUS_FILE).write_text(json.dumps(status, indent=2), encoding="utf-8")

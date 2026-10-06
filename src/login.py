@@ -42,6 +42,17 @@ def _read_otp() -> str:
     return line.strip()
 
 
+def _otp_accepted(page: Page) -> bool:
+    """A correct OTP moves the page off the "Two-Factor Authentication" screen
+    (its title) within a few seconds; a wrong one stays on it. The OTP inputs
+    stay in the page markup after login, so their visibility can't be used."""
+    for _ in range(30):
+        page.wait_for_timeout(500)
+        if "Two-Factor" not in page.title():
+            return True
+    return False
+
+
 def _enter_otp(page: Page) -> None:
     config.OUTPUT_DIR.mkdir(exist_ok=True)
     try:
@@ -56,7 +67,7 @@ def _enter_otp(page: Page) -> None:
     boxes = page.locator(OTP_INPUT)
     message = "Enter the Login OTP from your Axis Mobile App."
     while True:
-        record.write_status("otp-needed", message)
+        record.write_status("otp-needed", message, digits=boxes.count())
         print(message, flush=True)
         otp = _read_otp()
         digits = boxes.count()
@@ -68,8 +79,7 @@ def _enter_otp(page: Page) -> None:
             boxes.nth(i).fill(digit)
         del otp
         page.locator(OTP_CONFIRM_BUTTON).click()
-        page.wait_for_timeout(3000)
-        if boxes.count() == 0 or not boxes.first.is_visible():
+        if _otp_accepted(page):
             break
         message = "That OTP was wrong. Enter it again."
 
