@@ -65,7 +65,17 @@ def _pick_date(page: Page, field, target: date) -> None:
         button = ".mat-calendar-previous-button" if shown > wanted else ".mat-calendar-next-button"
         calendar.locator(button).click()
         page.wait_for_timeout(300)
-    calendar.locator(".mat-calendar-body-cell-content", has_text=re.compile(rf"^{target.day}$")).first.click()
+    # Angular Material labels each day cell with its full date, e.g. "October 8, 2025".
+    full_label = f"{target:%B} {target.day}, {target.year}"
+    cell = calendar.locator(f'[aria-label="{full_label}"]').first
+    if cell.count() == 0:
+        cell = calendar.locator(".mat-calendar-body-cell-content", has_text=re.compile(rf"^{target.day}$")).first
+    try:
+        cell.click(timeout=10000)
+    except PlaywrightTimeoutError:
+        (config.OUTPUT_DIR).mkdir(exist_ok=True)
+        (config.OUTPUT_DIR / "debug_calendar_failed.html").write_text(page.content(), encoding="utf-8")
+        _fail(page, f"calendar day {full_label}")
     page.wait_for_timeout(500)
 
 
