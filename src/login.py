@@ -3,6 +3,7 @@ typed at the terminal when the page asks for it. The OTP is never stored.
 Selectors for the login form are confirmed from a saved page dump; the OTP
 screen's markup is not yet confirmed, so a run saves it for inspection."""
 import getpass
+import sys
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
@@ -40,8 +41,13 @@ def _enter_otp(page: Page) -> None:
             "output/debug_after_login.html for inspection."
         )
 
-    print("Generate a Login OTP in your Axis Mobile App, then type it here.")
-    otp = getpass.getpass("Login OTP: ").strip()
+    print("Generate a Login OTP in your Axis Mobile App, then type it here.", flush=True)
+    # From the widget the code arrives on stdin (a pipe, never a file). In a
+    # terminal, getpass hides what is typed.
+    if sys.stdin.isatty():
+        otp = getpass.getpass("Login OTP: ").strip()
+    else:
+        otp = sys.stdin.readline().strip()
     boxes = page.locator(OTP_INPUT)
     if boxes.count() != len(otp) or not otp.isdigit():
         raise RuntimeError(f"Expected a {boxes.count()}-digit numeric OTP.")
