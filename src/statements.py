@@ -37,6 +37,16 @@ def choose_detailed(page: Page) -> None:
     page.wait_for_timeout(2000)
 
 
+def _parse_header(text: str) -> date:
+    """'Oct 2026' or 'October 2026' -> first day of that month."""
+    for fmt in ("%b %Y", "%B %Y"):
+        try:
+            return datetime.strptime(text.strip().title(), fmt).date().replace(day=1)
+        except ValueError:
+            continue
+    raise RuntimeError(f"Unrecognised calendar header: {text!r}")
+
+
 def _pick_date(page: Page, field, target: date) -> None:
     """Opens the calendar on a date field and clicks the target day, moving the
     calendar month by month (Angular Material datepicker)."""
@@ -48,7 +58,7 @@ def _pick_date(page: Page, field, target: date) -> None:
         _fail(page, "date calendar")
     for _ in range(24):
         header = calendar.locator(".mat-calendar-period-button").inner_text().strip()
-        shown = datetime.strptime(header.title(), "%B %Y").date().replace(day=1)
+        shown = _parse_header(header)
         wanted = target.replace(day=1)
         if shown == wanted:
             break
