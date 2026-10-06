@@ -91,9 +91,11 @@ def set_date_range(page: Page) -> tuple[date, date]:
 
 
 def submit(page: Page) -> None:
-    button = page.locator("button:visible", has_text="Go").first
+    """Clicks the Go button. The label is matched exactly: a substring match on
+    "Go" also matches "Logout", which is what this step clicked before."""
+    button = page.get_by_role("button", name=re.compile(r"^\s*go\s*$", re.I)).first
     if button.count() == 0:
-        button = page.locator("button:visible", has_text="Submit").first
+        button = page.get_by_role("button", name=re.compile(r"^\s*submit\s*$", re.I)).first
     try:
         button.click(timeout=10000)
     except PlaywrightTimeoutError:
