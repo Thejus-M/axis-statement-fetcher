@@ -2,7 +2,9 @@
 
 Logs in (password, then the Login OTP typed at the terminal), then saves the
 accounts and statements pages to output/ so their real markup can be read."""
-from playwright.sync_api import Page, sync_playwright
+import re
+
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from . import browser, config, login
 
@@ -22,10 +24,17 @@ def run() -> None:
         login.login(page)
 
         page.wait_for_timeout(5000)
+        # Login lands on the Dashboard; the accounts list is one click away in the sidebar.
+        page.get_by_text("ACCOUNTS", exact=True).first.click()
+        page.wait_for_timeout(5000)
         _save(page, "debug_accounts.html")
 
-        page.get_by_text("STATEMENTS", exact=True).first.click()
-        page.wait_for_timeout(4000)
+        statements = page.get_by_text(re.compile(r"^\s*statements\s*$", re.I)).first
+        try:
+            statements.click(timeout=10000)
+            page.wait_for_timeout(4000)
+        except PlaywrightTimeoutError:
+            print("Statements tab not found; saving the page as it is.")
         _save(page, "debug_statements.html")
 
         context.close()
