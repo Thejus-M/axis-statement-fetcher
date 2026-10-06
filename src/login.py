@@ -1,5 +1,6 @@
 """Axis NetBanking login: customer ID and password from .env, then an OTP
-typed at the terminal when the page asks for it. The OTP is never stored.
+typed at the terminal (or sent on stdin by the widget) when the page asks for
+it. An empty or wrong OTP asks again. The OTP is never stored.
 Selectors for the login form are confirmed from a saved page dump; the OTP
 screen's markup is not yet confirmed, so a run saves it for inspection."""
 import getpass
@@ -7,7 +8,7 @@ import sys
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from . import config
+from . import config, record
 
 CUSTOMER_ID_INPUT = "#custid"
 PASSWORD_INPUT = "#pass"
@@ -30,6 +31,17 @@ def login(page: Page) -> None:
     _enter_otp(page)
 
 
+def _read_otp() -> str:
+    """The OTP comes from the terminal (hidden input) or, from the widget,
+    as one line on stdin. It is never written to a file."""
+    if sys.stdin.isatty():
+        return getpass.getpass("Login OTP: ").strip()
+    line = sys.stdin.readline()
+    if not line:
+        raise RuntimeError("No OTP was sent on stdin.")
+    return line.strip()
+
+
 def _enter_otp(page: Page) -> None:
     config.OUTPUT_DIR.mkdir(exist_ok=True)
     try:
@@ -41,19 +53,25 @@ def _enter_otp(page: Page) -> None:
             "output/debug_after_login.html for inspection."
         )
 
-    print("Generate a Login OTP in your Axis Mobile App, then type it here.", flush=True)
-    # From the widget the code arrives on stdin (a pipe, never a file). In a
-    # terminal, getpass hides what is typed.
-    if sys.stdin.isatty():
-        otp = getpass.getpass("Login OTP: ").strip()
-    else:
-        otp = sys.stdin.readline().strip()
     boxes = page.locator(OTP_INPUT)
-    if boxes.count() != len(otp) or not otp.isdigit():
-        raise RuntimeError(f"Expected a {boxes.count()}-digit numeric OTP.")
-    for i, digit in enumerate(otp):
-        boxes.nth(i).fill(digit)
-    del otp
-    page.locator(OTP_CONFIRM_BUTTON).click()
-    page.wait_for_timeout(3000)
+    message = "Enter the Login OTP from your Axis Mobile App."
+    while True:
+        record.write_status("otp-needed", message)
+        print(message, flush=True)
+        otp = _read_otp()
+        digits = boxes.count()
+        if not otp.isdigit() or len(otp) != digits:
+            # Empty or wrong length: ask again without touching the page.
+            message = f"Enter the {digits}-digit OTP. The last entry was empty or not {digits} digits."
+            continue
+        for i, digit in enumerate(otp):
+            boxes.nth(i).fill(digit)
+        del otp
+        page.locator(OTP_CONFIRM_BUTTON).click()
+        page.wait_for_timeout(3000)
+        if boxes.count() == 0 or not boxes.first.is_visible():
+            break
+        message = "That OTP was wrong. Enter it again."
+
+    record.write_status("logging-in", "OTP accepted. Opening your accounts…")
     (config.OUTPUT_DIR / "debug_otp_done.html").write_text(page.content(), encoding="utf-8")
