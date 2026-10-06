@@ -4,7 +4,7 @@ Logs in (password, then the Login OTP typed at the terminal), then saves the
 accounts and statements pages to output/ so their real markup can be read."""
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
-from . import browser, config, login, transactions
+from . import browser, config, login, statements, transactions
 
 
 def _save(page: Page, name: str) -> None:
@@ -27,13 +27,12 @@ def run() -> None:
         page.wait_for_timeout(5000)
         _save(page, "debug_accounts.html")
 
-        # Angular Material tab: <div class="mat-tab-label ..."> with the label text.
-        statements = page.locator(".mat-tab-label", has_text="STATEMENTS").first
-        try:
-            statements.click(timeout=10000)
-            page.wait_for_timeout(4000)
-        except PlaywrightTimeoutError:
-            print("Statements tab not found; saving the page as it is.")
+        statements.open_statements_tab(page)
+        statements.choose_detailed(page)
+        start, end = statements.set_date_range(page)
+        print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
+        statements.submit(page)
+        statements.load_all_rows(page)
         _save(page, "debug_statements.html")
 
         print()
