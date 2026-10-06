@@ -1,7 +1,8 @@
 """Opens the Statements tab, picks a detailed statement for the last 364 days
 (Axis rejects ranges of 365 days or more), and scrolls until every row is loaded.
 Each step saves the page and raises a clear error if its control isn't found."""
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
@@ -26,22 +27,46 @@ def open_statements_tab(page: Page) -> None:
 
 
 def choose_detailed(page: Page) -> None:
-    option = page.get_by_text("Detailed", exact=False).first
+    """Opens the "I want the" dropdown and picks the detailed statement option."""
+    dropdown = page.locator("#stmt-filter-label").locator("xpath=..").locator("mat-select").first
     try:
-        option.click(timeout=10000)
+        dropdown.click(timeout=10000)
+        page.locator("mat-option", has_text="Detailed").first.click(timeout=10000)
     except PlaywrightTimeoutError:
-        _fail(page, "Detailed statement option")
-    page.wait_for_timeout(1500)
+        _fail(page, "Detailed statement option in the dropdown")
+    page.wait_for_timeout(2000)
+
+
+def _pick_date(page: Page, field, target: date) -> None:
+    """Opens the calendar on a date field and clicks the target day, moving the
+    calendar month by month (Angular Material datepicker)."""
+    field.click(timeout=10000)
+    calendar = page.locator(".mat-calendar").first
+    try:
+        calendar.wait_for(state="visible", timeout=10000)
+    except PlaywrightTimeoutError:
+        _fail(page, "date calendar")
+    for _ in range(24):
+        header = calendar.locator(".mat-calendar-period-button").inner_text().strip()
+        shown = datetime.strptime(header.title(), "%B %Y").date().replace(day=1)
+        wanted = target.replace(day=1)
+        if shown == wanted:
+            break
+        button = ".mat-calendar-previous-button" if shown > wanted else ".mat-calendar-next-button"
+        calendar.locator(button).click()
+        page.wait_for_timeout(300)
+    calendar.locator(".mat-calendar-body-cell-content", has_text=re.compile(rf"^{target.day}$")).first.click()
+    page.wait_for_timeout(500)
 
 
 def set_date_range(page: Page) -> tuple[date, date]:
     end = date.today()
     start = end - timedelta(days=MAX_RANGE_DAYS)
-    fields = page.locator("input:visible")
+    fields = page.locator(".dynamic-date input:visible")
     if fields.count() < 2:
         _fail(page, "From and To date fields")
-    fields.nth(0).fill(start.strftime("%d/%m/%Y"))
-    fields.nth(1).fill(end.strftime("%d/%m/%Y"))
+    _pick_date(page, fields.nth(0), start)
+    _pick_date(page, fields.nth(1), end)
     return start, end
 
 
