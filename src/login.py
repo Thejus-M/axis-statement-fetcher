@@ -3,7 +3,6 @@ typed at the terminal when the page asks for it. The OTP is never stored.
 Selectors for the login form are confirmed from a saved page dump; the OTP
 screen's markup is not yet confirmed, so a run saves it for inspection."""
 import getpass
-import time
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
@@ -12,7 +11,10 @@ from . import config
 CUSTOMER_ID_INPUT = "#custid"
 PASSWORD_INPUT = "#pass"
 LOGIN_BUTTON = "#APLOGIN"
-OTP_INPUT = 'input[id*="otp" i], input[name*="otp" i], input[formcontrolname*="otp" i]'
+# Two-factor screen ("Enter Mobile App Code for Login"): six single-digit boxes
+# (confirmed from the saved page) and a Confirm button that enables when full.
+OTP_INPUT = "input.designotp"
+OTP_CONFIRM_BUTTON = 'button:has-text("Confirm")'
 
 
 def login(page: Page) -> None:
@@ -34,12 +36,18 @@ def _enter_otp(page: Page) -> None:
     except PlaywrightTimeoutError:
         (config.OUTPUT_DIR / "debug_after_login.html").write_text(page.content(), encoding="utf-8")
         raise RuntimeError(
-            "No OTP field appeared after login. The page was saved to "
+            "No OTP screen appeared after login. The page was saved to "
             "output/debug_after_login.html for inspection."
         )
 
-    otp = getpass.getpass("Enter the OTP Axis sent you: ").strip()
-    page.locator(OTP_INPUT).first.fill(otp)
+    print("Generate a Login OTP in your Axis Mobile App, then type it here.")
+    otp = getpass.getpass("Login OTP: ").strip()
+    boxes = page.locator(OTP_INPUT)
+    if boxes.count() != len(otp) or not otp.isdigit():
+        raise RuntimeError(f"Expected a {boxes.count()}-digit numeric OTP.")
+    for i, digit in enumerate(otp):
+        boxes.nth(i).fill(digit)
     del otp
-    time.sleep(0.1)
-    (config.OUTPUT_DIR / "debug_otp_page.html").write_text(page.content(), encoding="utf-8")
+    page.locator(OTP_CONFIRM_BUTTON).click()
+    page.wait_for_timeout(3000)
+    (config.OUTPUT_DIR / "debug_otp_done.html").write_text(page.content(), encoding="utf-8")
