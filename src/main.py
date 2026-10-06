@@ -32,11 +32,10 @@ def run() -> None:
         start, end = statements.set_date_range(page)
         print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
         statements.submit(page)
-        statements.load_all_rows(page)
         _save(page, "debug_statements.html")
 
         print()
-        transactions.print_table(transactions.parse_rows(page))
+        transactions.print_table(transactions.collect_all(page))
 
         context.close()
         b.close()

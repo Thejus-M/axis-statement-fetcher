@@ -69,3 +69,32 @@ def _indian(value: float) -> str:
         head = ",".join([head[::-1][i:i + 2][::-1] for i in range(0, len(head), 2)][::-1])
         tail = head + "," + tail
     return f"{sign}₹{tail}.{dec_part}"
+
+
+NEXT_PAGE_BUTTON = "button.mat-paginator-navigation-next"
+PAGE_LABEL = ".mat-paginator-range-label"
+
+
+def collect_all(page: Page, max_pages: int = 500) -> list[Txn]:
+    """Reads every page of the statement table, clicking the paginator's next
+    button until it is disabled (the last page). Duplicate rows that repeat
+    across pages are dropped."""
+    seen: set[tuple[str, str, str]] = set()
+    out: list[Txn] = []
+    for _ in range(max_pages):
+        for t in parse_rows(page):
+            key = (t.date, t.description, t.raw_amount)
+            if key not in seen:
+                seen.add(key)
+                out.append(t)
+        next_button = page.locator(NEXT_PAGE_BUTTON).first
+        if next_button.count() == 0 or next_button.is_disabled():
+            break
+        before = page.locator(PAGE_LABEL).first.inner_text() if page.locator(PAGE_LABEL).count() else ""
+        next_button.click()
+        page.wait_for_timeout(1500)
+        after = page.locator(PAGE_LABEL).first.inner_text() if page.locator(PAGE_LABEL).count() else ""
+        if after == before:
+            break
+        print(f"  page {after.strip()}")
+    return out
