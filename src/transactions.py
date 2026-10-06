@@ -75,18 +75,26 @@ NEXT_PAGE_BUTTON = "button.mat-paginator-navigation-next"
 PAGE_LABEL = ".mat-paginator-range-label"
 
 
-def collect_all(page: Page, max_pages: int = 500) -> list[Txn]:
-    """Reads every page of the statement table, clicking the paginator's next
-    button until it is disabled (the last page). Duplicate rows that repeat
-    across pages are dropped."""
+def collect_all(page: Page, stop_when_known, max_pages: int = 500) -> list[Txn]:
+    """Reads the statement table page by page, clicking the paginator's next
+    button until it is disabled (the last page). Stops early once a row for
+    which `stop_when_known(txn)` is true has been seen: that row and everything
+    after it was already saved by an earlier run. Duplicate rows are dropped."""
     seen: set[tuple[str, str, str]] = set()
     out: list[Txn] = []
     for _ in range(max_pages):
+        known_here = False
         for t in parse_rows(page):
             key = (t.date, t.description, t.raw_amount)
-            if key not in seen:
-                seen.add(key)
-                out.append(t)
+            if key in seen:
+                continue
+            seen.add(key)
+            if stop_when_known(t):
+                known_here = True
+                break
+            out.append(t)
+        if known_here:
+            break
         next_button = page.locator(NEXT_PAGE_BUTTON).first
         if next_button.count() == 0 or next_button.is_disabled():
             break
