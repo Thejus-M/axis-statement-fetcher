@@ -1,51 +1,160 @@
-"""Reads the transaction rows shown on an Axis page and prints them neatly.
+"""Reads the Axis detailed statement table and checks it before anything is
+saved.
 
-Axis renders an Angular Material table: each transaction is a `mat-row` with
-four desktop cells (date, description, amount, action). Mobile duplicates are
-single-cell rows and are skipped."""
+Axis renders an Angular Material table, oldest row first: each transaction is
+a `mat-row` with five cells (date, description, amount, balance, action);
+the one-cell rows after each are "Raise a Dispute" detail rows and are
+skipped. The statement header says "We have found N records from A to B",
+and the paginator label reads "k / n". A read is only accepted when every
+page was read, the row count matches N, and every row's balance follows from
+the previous row's balance plus its amount."""
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
-from playwright.sync_api import Page
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-_AMOUNT_RE = re.compile(r"([+-])?\s*₹\s*([\d,]+\.\d{2})")
+from . import config
+from .guard import FetchError, fail
+
+TABLE_ROWS = "mat-row:not(:has(.mat-column-expandedDetail))"
+NEXT_PAGE_BUTTON = "button.mat-paginator-navigation-next"
+PAGE_LABEL = ".mat-paginator-range-label"
+FOUND_TEXT = "em:has-text('We have found')"
+MAX_PAGES = 200
+
+_DATE_RE = re.compile(r"\b(\d{1,2}) ([A-Za-z]{3,4}) (\d{4})\b")
+_MONEY_RE = re.compile(r"([+-])?\s*₹\s*([\d,]+\.\d{2})\s*(Dr|Cr)?", re.I)
+_PAGE_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+_FOUND_RE = re.compile(r"We have found\s+(\d+)\s+records", re.I)
 
 
 @dataclass
 class Txn:
-    date: str
+    date: str          # as shown, "08 Oct 2025"
+    iso_date: str
     description: str
-    amount: float
+    amount: float      # negative = money out
     raw_amount: str
+    balance: float
+    raw_balance: str
 
 
 def _clean(text: str) -> str:
     return " ".join(text.replace("\xa0", " ").split())
 
 
+def _money(text: str) -> float | None:
+    match = _MONEY_RE.search(text)
+    if not match:
+        return None
+    value = float(match.group(2).replace(",", ""))
+    negative = match.group(1) == "-" or (match.group(3) or "").lower() == "dr"
+    return -value if negative else value
+
+
+def _iso(text: str) -> str | None:
+    match = _DATE_RE.search(text)
+    if not match:
+        return None
+    day, month, year = match.groups()
+    month = month[:3].title()  # "Sept" -> "Sep"
+    try:
+        return datetime.strptime(f"{day} {month} {year}", "%d %b %Y").strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
 def parse_rows(page: Page) -> list[Txn]:
-    rows = page.locator("mat-row")
+    """Every data row on the current page. A row that can't be parsed stops
+    the run (with a page dump) rather than being skipped silently."""
+    cells_per_row = page.locator(TABLE_ROWS).evaluate_all(
+        "rows => rows.map(r => [...r.querySelectorAll('mat-cell')].map(c => c.innerText))")
     out: list[Txn] = []
-    for i in range(rows.count()):
-        cells = rows.nth(i).locator("mat-cell")
-        if cells.count() < 4:
+    for cells in cells_per_row:
+        if len(cells) < 4:
             continue
-        date = _clean(cells.nth(0).inner_text())
-        description = _clean(cells.nth(1).inner_text())
-        raw_amount = _clean(cells.nth(2).inner_text())
-        match = _AMOUNT_RE.search(raw_amount)
-        if not date or not match:
-            continue
-        value = float(match.group(2).replace(",", ""))
-        if match.group(1) == "-":
-            value = -value
-        out.append(Txn(date, description, value, raw_amount))
+        iso = _iso(cells[0])
+        amount = _money(cells[2])
+        balance = _money(cells[3])
+        if iso is None or amount is None or balance is None:
+            fail(page, config.OUTPUT_DIR, "statement-row",
+                 "A statement row had an unexpected date or amount format")
+        match = _DATE_RE.search(cells[0])
+        out.append(Txn(
+            date=match.group(0), iso_date=iso, description=_clean(cells[1]),
+            amount=amount, raw_amount=_clean(cells[2]), balance=balance, raw_balance=_clean(cells[3]),
+        ))
     return out
+
+
+def expected_count(page: Page) -> int | None:
+    found = page.locator(FOUND_TEXT)
+    if not found.count():
+        return None
+    match = _FOUND_RE.search(_clean(found.first.locator("xpath=..").inner_text()))
+    return int(match.group(1)) if match else None
+
+
+def _page_position(page: Page) -> tuple[int, int] | None:
+    label = page.locator(PAGE_LABEL)
+    if not label.count():
+        return None
+    match = _PAGE_RE.search(label.first.inner_text())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def collect_all(page: Page, on_page=None) -> list[Txn]:
+    """Reads every page, waiting for each page change to actually show new
+    rows (a slow page would otherwise be read twice and the next one
+    skipped). Returns the rows oldest first."""
+    out: list[Txn] = []
+    position = _page_position(page)
+    for _ in range(MAX_PAGES):
+        if on_page:
+            on_page()
+        out.extend(parse_rows(page))
+        if position is None or position[0] >= position[1]:
+            break
+        next_button = page.locator(NEXT_PAGE_BUTTON).first
+        if not next_button.count() or next_button.is_disabled():
+            fail(page, config.OUTPUT_DIR, "pagination",
+                 f"Next page button missing on page {position[0]} of {position[1]}")
+        first_row = page.locator(TABLE_ROWS).first.inner_text()
+        next_button.click()
+        wanted = position[0] + 1
+        try:
+            page.wait_for_function(
+                """([sel, labelSel, before, wanted]) => {
+                    const label = document.querySelector(labelSel);
+                    const row = document.querySelector(sel);
+                    const m = label && label.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)/);
+                    return m && Number(m[1]) === wanted && row && row.innerText !== before;
+                }""",
+                arg=["mat-row", PAGE_LABEL, first_row, wanted], timeout=20000)
+        except PlaywrightTimeoutError:
+            fail(page, config.OUTPUT_DIR, "pagination", f"Page {wanted} of {position[1]} didn't load")
+        position = _page_position(page)
+        print(f"  page {position[0]} / {position[1]}", flush=True)
+    else:
+        raise FetchError(f"Stopped after {MAX_PAGES} pages; the statement may be incomplete.")
+    return out
+
+
+def check_complete(txns: list[Txn], expected: int | None) -> None:
+    """Rows are oldest first, so each row's balance must equal the previous
+    balance plus its amount. A break means a row was misread or a page was
+    skipped; nothing is saved in that case."""
+    if expected is not None and len(txns) != expected:
+        raise FetchError(f"Read {len(txns)} of {expected} statement rows; nothing was saved.")
+    for older, newer in zip(txns, txns[1:]):
+        if abs(older.balance + newer.amount - newer.balance) > 0.005:
+            raise FetchError(f"Statement balances don't add up near {newer.date}; nothing was saved.")
 
 
 def print_table(txns: list[Txn]) -> None:
     if not txns:
-        print("No transactions found on this page.")
+        print("No transactions in the statement.")
         return
     width_desc = min(max(len(t.description) for t in txns), 70)
     header = f"{'Date':<12}  {'Description':<{width_desc}}  {'Amount':>16}"
@@ -69,40 +178,3 @@ def _indian(value: float) -> str:
         head = ",".join([head[::-1][i:i + 2][::-1] for i in range(0, len(head), 2)][::-1])
         tail = head + "," + tail
     return f"{sign}₹{tail}.{dec_part}"
-
-
-NEXT_PAGE_BUTTON = "button.mat-paginator-navigation-next"
-PAGE_LABEL = ".mat-paginator-range-label"
-
-
-def collect_all(page: Page, stop_when_known, max_pages: int = 500) -> list[Txn]:
-    """Reads the statement table page by page, clicking the paginator's next
-    button until it is disabled (the last page). Stops early once a row for
-    which `stop_when_known(txn)` is true has been seen: that row and everything
-    after it was already saved by an earlier run. Duplicate rows are dropped."""
-    seen: set[tuple[str, str, str]] = set()
-    out: list[Txn] = []
-    for _ in range(max_pages):
-        known_here = False
-        for t in parse_rows(page):
-            key = (t.date, t.description, t.raw_amount)
-            if key in seen:
-                continue
-            seen.add(key)
-            if stop_when_known(t):
-                known_here = True
-                break
-            out.append(t)
-        if known_here:
-            break
-        next_button = page.locator(NEXT_PAGE_BUTTON).first
-        if next_button.count() == 0 or next_button.is_disabled():
-            break
-        before = page.locator(PAGE_LABEL).first.inner_text() if page.locator(PAGE_LABEL).count() else ""
-        next_button.click()
-        page.wait_for_timeout(1500)
-        after = page.locator(PAGE_LABEL).first.inner_text() if page.locator(PAGE_LABEL).count() else ""
-        if after == before:
-            break
-        print(f"  page {after.strip()}")
-    return out

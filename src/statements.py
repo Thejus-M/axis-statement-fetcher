@@ -1,115 +1,123 @@
 """Opens the Statements tab, picks a detailed statement for the last 364 days
-(Axis rejects ranges of 365 days or more), and scrolls until every row is loaded.
-Each step saves the page and raises a clear error if its control isn't found."""
+(Axis rejects ranges of 365 days or more) and submits it. Every step waits
+for the page to show the result of the previous one, and a missing control
+dumps the page and stops with a clear message. Selectors confirmed from
+output/debug_statements.html."""
 import re
 from datetime import date, datetime, timedelta
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from . import config
+from . import config, popups
+from .guard import FetchError, fail
 
 MAX_RANGE_DAYS = 364
+FILTER_LABEL = "#stmt-filter-label"
+TYPE_SELECT = "mat-select#selectedValue"
+FROM_DATE = "#state_fromdate"
+TO_DATE = "#state_todate"
+GO_BUTTON = "#go"
+FOUND_TEXT = "em:has-text('We have found')"
+TABLE_ROWS = "mat-row"
+EMPTY_TEXT = "text=/no (records|transactions) (were )?found/i"
 
 
-def _fail(page: Page, step: str) -> None:
-    config.OUTPUT_DIR.mkdir(exist_ok=True)
-    (config.OUTPUT_DIR / "debug_statements_failed.html").write_text(page.content(), encoding="utf-8")
-    raise RuntimeError(f"Could not find the control for: {step}. Page saved to output/debug_statements_failed.html.")
+def _step(page: Page, name: str, action) -> None:
+    try:
+        action()
+    except PlaywrightTimeoutError:
+        popups.dismiss(page)
+        fail(page, config.OUTPUT_DIR, name, f"Could not find the Axis control for: {name}")
 
 
 def open_statements_tab(page: Page) -> None:
-    tab = page.locator(".mat-tab-label", has_text="STATEMENTS").first
-    try:
-        tab.click(timeout=10000)
-    except PlaywrightTimeoutError:
-        _fail(page, "Statements tab")
-    page.wait_for_timeout(3000)
+    tab = page.get_by_role("tab", name=re.compile(r"^\s*statements\s*$", re.I))
+    if not tab.count():
+        tab = page.locator(".mat-tab-label", has_text="STATEMENTS")
+    _step(page, "Statements tab", lambda: (tab.first.click(timeout=15000),
+                                          page.locator(FILTER_LABEL).wait_for(state="visible", timeout=20000)))
 
 
 def choose_detailed(page: Page) -> None:
     """Opens the "I want the" dropdown and picks the detailed statement option."""
-    dropdown = page.locator("#stmt-filter-label").locator("xpath=..").locator("mat-select").first
-    try:
-        dropdown.click(timeout=10000)
+    def pick():
+        page.locator(TYPE_SELECT).click(timeout=10000)
         page.locator("mat-option", has_text="Detailed").first.click(timeout=10000)
-    except PlaywrightTimeoutError:
-        _fail(page, "Detailed statement option in the dropdown")
-    page.wait_for_timeout(2000)
+        page.locator(FROM_DATE).wait_for(state="visible", timeout=15000)
+    _step(page, "Detailed statement option", pick)
+    chosen = page.locator(f"{TYPE_SELECT} .mat-select-value-text").inner_text()
+    if "detailed" not in chosen.lower():
+        fail(page, config.OUTPUT_DIR, "statement-type", "The Detailed statement option didn't stay selected")
 
 
 def _parse_header(text: str) -> date:
     """'Oct 2026' or 'October 2026' -> first day of that month."""
+    text = text.strip().title().replace("Sept ", "Sep ")
     for fmt in ("%b %Y", "%B %Y"):
         try:
-            return datetime.strptime(text.strip().title(), fmt).date().replace(day=1)
+            return datetime.strptime(text, fmt).date().replace(day=1)
         except ValueError:
             continue
-    raise RuntimeError(f"Unrecognised calendar header: {text!r}")
+    raise FetchError(f"Unrecognised calendar header: {text!r}")
 
 
-def _pick_date(page: Page, field, target: date) -> None:
-    """Opens the calendar on a date field and clicks the target day, moving the
-    calendar month by month (Angular Material datepicker)."""
-    field.click(timeout=10000)
+def _pick_date(page: Page, field_selector: str, target: date) -> None:
+    """Opens the calendar on a date field, moves month by month to the target
+    month, clicks the day, and checks the field now shows that date."""
+    page.locator(field_selector).click(timeout=10000)
     calendar = page.locator(".mat-calendar").first
-    try:
-        calendar.wait_for(state="visible", timeout=10000)
-    except PlaywrightTimeoutError:
-        _fail(page, "date calendar")
-    for _ in range(24):
-        header = calendar.locator(".mat-calendar-period-button").inner_text().strip()
+    calendar.wait_for(state="visible", timeout=10000)
+    wanted = target.replace(day=1)
+    period = calendar.locator(".mat-calendar-period-button")
+    for _ in range(30):
+        header = period.inner_text().strip()
         shown = _parse_header(header)
-        wanted = target.replace(day=1)
         if shown == wanted:
             break
         button = ".mat-calendar-previous-button" if shown > wanted else ".mat-calendar-next-button"
         calendar.locator(button).click()
-        page.wait_for_timeout(300)
+        page.wait_for_function("([el, before]) => el.innerText.trim() !== before",
+                               arg=[period.element_handle(), header], timeout=5000)
+    else:
+        fail(page, config.OUTPUT_DIR, "calendar", f"Couldn't reach {target:%B %Y} in the calendar")
     # Angular Material labels each day cell with its full date, e.g. "October 8, 2025".
-    full_label = f"{target:%B} {target.day}, {target.year}"
-    cell = calendar.locator(f'[aria-label="{full_label}"]').first
-    if cell.count() == 0:
-        cell = calendar.locator(".mat-calendar-body-cell-content", has_text=re.compile(rf"^{target.day}$")).first
-    try:
-        cell.click(timeout=10000)
-    except PlaywrightTimeoutError:
-        (config.OUTPUT_DIR).mkdir(exist_ok=True)
-        (config.OUTPUT_DIR / "debug_calendar_failed.html").write_text(page.content(), encoding="utf-8")
-        _fail(page, f"calendar day {full_label}")
-    page.wait_for_timeout(500)
+    cell = calendar.locator(f'[aria-label="{target:%B} {target.day}, {target.year}"]').first
+    if not cell.count() or cell.get_attribute("aria-disabled") == "true":
+        fail(page, config.OUTPUT_DIR, "calendar", f"{target:%d %b %Y} can't be picked in the calendar")
+    cell.click(timeout=10000)
+    calendar.wait_for(state="hidden", timeout=10000)
+    value = page.locator(field_selector).input_value()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%m/%d/%Y"):
+        try:
+            if datetime.strptime(value.strip(), fmt).date() == target:
+                return
+        except ValueError:
+            continue
+    fail(page, config.OUTPUT_DIR, "calendar", f"The date field shows {value!r} instead of {target:%d %b %Y}")
 
 
 def set_date_range(page: Page) -> tuple[date, date]:
     end = date.today()
     start = end - timedelta(days=MAX_RANGE_DAYS)
-    fields = page.locator(".dynamic-date input:visible")
-    if fields.count() < 2:
-        _fail(page, "From and To date fields")
-    _pick_date(page, fields.nth(0), start)
-    _pick_date(page, fields.nth(1), end)
+    _step(page, "From date", lambda: _pick_date(page, FROM_DATE, start))
+    _step(page, "To date", lambda: _pick_date(page, TO_DATE, end))
     return start, end
 
 
-def submit(page: Page) -> None:
-    """Clicks the Go button. The label is matched exactly: a substring match on
-    "Go" also matches "Logout", which is what this step clicked before."""
-    button = page.get_by_role("button", name=re.compile(r"^\s*go\s*$", re.I)).first
-    if button.count() == 0:
-        button = page.get_by_role("button", name=re.compile(r"^\s*submit\s*$", re.I)).first
+def submit(page: Page) -> str:
+    """Clicks GO and waits for the statement: either the "We have found N
+    records" header with rows, or an explicit no-records message. Returns
+    "rows" or "empty"."""
+    _step(page, "GO button", lambda: page.locator(GO_BUTTON).click(timeout=10000))
     try:
-        button.click(timeout=10000)
+        page.wait_for_function(
+            """([found, rows]) => {
+                const f = [...document.querySelectorAll('em')].some(e => /We have found/i.test(e.innerText));
+                const empty = /no (records|transactions) (were )?found/i.test(document.body.innerText);
+                return (f && document.querySelector(rows)) || empty;
+            }""",
+            arg=["em", TABLE_ROWS], timeout=45000)
     except PlaywrightTimeoutError:
-        _fail(page, "Go / Submit button")
-    page.wait_for_timeout(4000)
-
-
-def load_all_rows(page: Page, max_rounds: int = 200) -> None:
-    """Scrolls the table until its row count stops growing."""
-    previous = -1
-    for _ in range(max_rounds):
-        count = page.locator("mat-row").count()
-        if count == previous:
-            return
-        previous = count
-        page.mouse.wheel(0, 4000)
-        page.wait_for_timeout(1500)
+        popups.dismiss(page)
+        fail(page, config.OUTPUT_DIR, "statement", "The statement didn't load after GO")
+    return "rows" if page.locator(FOUND_TEXT).count() else "empty"

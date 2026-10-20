@@ -1,60 +1,79 @@
 """Entry point: .venv/bin/python -m src.main
 
-Logs in (password, then the Login OTP), reads the Accounts page balance and the
-detailed statement for the last 364 days, and writes the output the Transactions
-widget reads (axis_transactions.json, axis_account_balances.json,
-axis-fetch-status.json). It stops paging once it reaches a transaction a
-previous run already saved."""
-from playwright.sync_api import Page, sync_playwright
+Logs in (password, then the Login OTP), reads the Accounts page balance and
+the detailed statement for the last 364 days, checks the statement is
+complete (row count and running balance), and writes the output the
+Transactions widget reads (axis_transactions.json,
+axis_account_balances.json, axis-fetch-status.json). The status file always
+ends as done, error or cancelled (see guard.run_main)."""
+import sys
+from contextlib import suppress
 
-from . import browser, config, login, record, statements, transactions
+from playwright.sync_api import sync_playwright
+
+from . import browser, config, login, popups, record, statements, transactions
+from .guard import ActionNeeded, FetchError, fail, install_page_guards, run_main
+
+ACCOUNTS_NAV = "#navList1"
+LOGOUT_BUTTON = ".logoutButtonDesktop"
 
 
-def _save(page: Page, name: str) -> None:
-    config.OUTPUT_DIR.mkdir(exist_ok=True)
-    (config.OUTPUT_DIR / name).write_text(page.content(), encoding="utf-8")
-
-
-def run() -> None:
+def run() -> str:
+    if not config.AXIS_USERNAME or not config.AXIS_PASSWORD:
+        raise ActionNeeded("Set AXIS_USERNAME and AXIS_PASSWORD in the project's .env file.")
     record.write_status("starting", "Opening Axis…")
     with sync_playwright() as p:
-        b = browser.launch(p)
+        b = browser.launch(p, record.write_status)
         context, page = browser.new_page(b)
-        page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3000)
-        record.write_status("logging-in", "Logging in to Axis…")
-        login.login(page)
+        install_page_guards(context, page)
+        logged_in = False
+        try:
+            login.open_login_page(page)
+            record.write_status("logging-in", "Logging in to Axis…")
+            login.login(page)
+            logged_in = True
 
-        page.wait_for_timeout(5000)
-        record.write_status("reading-accounts", "Reading your Axis account…")
-        page.get_by_text("ACCOUNTS", exact=True).first.click()
-        page.wait_for_timeout(5000)
-        last4 = record.account_last4(page)
-        record.write_balance(last4, record.current_balance(page))
+            record.write_status("reading-accounts", "Reading your Axis account…")
+            popups.dismiss(page)
+            try:
+                page.locator(ACCOUNTS_NAV).click(timeout=15000)
+                page.locator(record.BALANCE_SELECTOR).first.wait_for(state="visible", timeout=30000)
+            except Exception:
+                popups.dismiss(page)
+                fail(page, config.OUTPUT_DIR, "accounts", "The Axis Accounts page didn't open")
+            last4 = record.account_last4(page)
+            balance = record.current_balance(page)
 
-        record.write_status("reading-statements", "Reading detailed statements…")
-        statements.open_statements_tab(page)
-        statements.choose_detailed(page)
-        start, end = statements.set_date_range(page)
-        print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
-        statements.submit(page)
+            record.write_status("reading-statements", "Reading detailed statements…")
+            statements.open_statements_tab(page)
+            statements.choose_detailed(page)
+            start, end = statements.set_date_range(page)
+            print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
+            if statements.submit(page) == "empty":
+                rows = []
+            else:
+                expected = transactions.expected_count(page)
+                rows = transactions.collect_all(page, on_page=lambda: popups.dismiss(page))
+                transactions.check_complete(rows, expected)
 
-        known = record.known_ids()
-        rows = transactions.collect_all(
-            page,
-            stop_when_known=lambda t: record.to_widget_row(t, last4)["id"] in known,
-        )
-        saved = record.write_transactions([record.to_widget_row(t, last4) for t in rows])
-        record.write_status("done", f"Axis: {len(rows)} new transactions, {len(saved)} saved.")
-        transactions.print_table(rows)
-
-        context.close()
-        b.close()
+            # Only reached when the read is complete and checked.
+            record.write_balance(last4, balance)
+            added, total = record.write_transactions(
+                record.to_widget_rows(rows, last4), last4, start.isoformat(), end.isoformat())
+            note = "" if balance is not None else " (balance not read)"
+            if sys.stdout.isatty():  # the widget log gets counts only
+                transactions.print_table(rows)
+            return f"Axis: {added} new, {len(rows)} in the last {statements.MAX_RANGE_DAYS} days, {total} saved{note}.", added, total
+        finally:
+            if logged_in:
+                with suppress(Exception):
+                    page.locator(LOGOUT_BUTTON).first.click(timeout=5000)
+                    popups.dismiss(page)
+            with suppress(Exception):
+                context.close()
+            with suppress(Exception):
+                b.close()
 
 
 if __name__ == "__main__":
-    try:
-        run()
-    except Exception as exc:
-        record.write_status("error", f"Axis fetch failed: {exc}")
-        raise
+    run_main(run, record.write_status, "Axis", config.OUTPUT_DIR)

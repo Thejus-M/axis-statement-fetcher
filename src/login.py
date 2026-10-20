@@ -1,87 +1,194 @@
-"""Axis NetBanking login: customer ID and password from .env, then an OTP
-typed at the terminal (or sent on stdin by the widget) when the page asks for
-it. An empty or wrong OTP asks again. The OTP is never stored.
-Selectors for the login form are confirmed from a saved page dump; the OTP
-screen's markup is not yet confirmed, so a run saves it for inspection."""
-import getpass
-import sys
+"""Axis NetBanking login: customer ID and password from .env, then the
+6-digit Mobile App Code typed at the terminal (or sent on stdin by the
+widget). Selectors are confirmed from saved page dumps.
 
+Safety rules: a rejected password or a locked account stops at once (a
+retry can lock the account); at most 3 wrong codes; a code nobody enters
+within 5 minutes ends the run; the widget can send "resend" for a new code.
+Login only counts as done once the dashboard's ACCOUNTS menu is visible."""
+import re
+import time
+
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from . import config, record
+from . import config, popups, record
+from .guard import ActionNeeded, FetchError, drain_stdin, fail, first_line, read_line
 
 CUSTOMER_ID_INPUT = "#custid"
 PASSWORD_INPUT = "#pass"
 LOGIN_BUTTON = "#APLOGIN"
+CAPTCHA_INPUT = ".captcha-input input, input.captcha-input"
 # Two-factor screen ("Enter Mobile App Code for Login"): six single-digit boxes
-# (confirmed from the saved page) and a Confirm button that enables when full.
+# and a Confirm button that enables when they are full; RESEND OTP link.
 OTP_INPUT = "input.designotp"
-OTP_CONFIRM_BUTTON = 'button:has-text("Confirm")'
+OTP_CONFIRM_BUTTON = "button:has-text('Confirm')"
+OTP_RESEND = "#resendOTP"
+DASHBOARD_READY = "#navList1"
+ERROR_TEXT = "mat-error:visible, .mat-snack-bar-container:visible, .error-msg:visible, .toast-message:visible"
+
+MAX_WRONG_OTPS = 3
+MAX_RESENDS = 2
+OTP_WAIT_S = 300
+
+
+def open_login_page(page: Page) -> None:
+    """Opens the login page, retrying network failures and slow loads twice."""
+    pauses = (5, 15)
+    for attempt in range(len(pauses) + 1):
+        last = attempt == len(pauses)
+        try:
+            response = page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+        except PlaywrightError as exc:
+            if last:
+                raise FetchError(f"Can't reach Axis NetBanking ({first_line(exc, 80)}).")
+            time.sleep(pauses[attempt])
+            continue
+        if response is not None and response.status >= 500:
+            raise FetchError(f"Axis NetBanking returned HTTP {response.status}. Try again later.")
+        try:
+            page.locator(CUSTOMER_ID_INPUT).wait_for(state="visible", timeout=30000)
+            return
+        except PlaywrightTimeoutError:
+            if "access denied" in page.title().lower():
+                raise FetchError("Axis blocked the request (Access Denied). Try again later.")
+            popups.dismiss(page)
+            if last:
+                fail(page, config.OUTPUT_DIR, "login-page", "The Axis login page didn't load")
+            time.sleep(pauses[attempt])
+
+
+def _wait_any(page: Page, checks: dict, timeout_s: float) -> str | None:
+    """Name of the first check whose locator is visible, polling every 250 ms."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        for name, locator in checks.items():
+            if locator.count() and locator.first.is_visible():
+                return name
+        page.wait_for_timeout(250)
+    return None
+
+
+def _error_text(page: Page) -> str:
+    errors = page.locator(ERROR_TEXT)
+    return " ".join(" ".join(errors.nth(i).inner_text().split()) for i in range(errors.count()))
 
 
 def login(page: Page) -> None:
-    if not config.AXIS_USERNAME or not config.AXIS_PASSWORD:
-        raise RuntimeError("Set AXIS_USERNAME and AXIS_PASSWORD in the project's .env file.")
-
+    popups.dismiss(page)
     page.locator(CUSTOMER_ID_INPUT).fill(config.AXIS_USERNAME)
     page.locator(PASSWORD_INPUT).fill(config.AXIS_PASSWORD)
+    if page.locator(CAPTCHA_INPUT).count() and page.locator(CAPTCHA_INPUT).first.is_visible():
+        raise ActionNeeded("Axis is asking for a CAPTCHA. Log in once on the Axis website, then fetch again.")
     page.locator(LOGIN_BUTTON).click()
-    page.wait_for_timeout(3000)
 
+    outcome = _wait_any(page, {
+        "otp": page.locator(OTP_INPUT),
+        "home": page.locator(DASHBOARD_READY),
+        "error": page.locator(ERROR_TEXT),
+        "popup": page.locator(popups.DIALOGS),
+    }, timeout_s=30)
+    if outcome in ("error", "popup"):
+        popups.dismiss(page)  # raises for locked / wrong password / maintenance
+        text = _error_text(page)
+        if re.search(r"invalid|incorrect|wrong", text, re.I):
+            raise ActionNeeded("Axis rejected the customer ID or password in .env. "
+                               "Stopped after one try so the account doesn't lock.")
+        outcome = _wait_any(page, {"otp": page.locator(OTP_INPUT), "home": page.locator(DASHBOARD_READY)}, 15)
+    if outcome == "home":
+        return _after_login(page)
+    if outcome != "otp":
+        if page.locator(CAPTCHA_INPUT).count() and page.locator(CAPTCHA_INPUT).first.is_visible():
+            raise ActionNeeded("Axis is asking for a CAPTCHA. Log in once on the Axis website, then fetch again.")
+        fail(page, config.OUTPUT_DIR, "after-login", "No OTP screen appeared after login")
     _enter_otp(page)
+    _after_login(page)
 
 
-def _read_otp() -> str:
-    """The OTP comes from the terminal (hidden input) or, from the widget,
-    as one line on stdin. It is never written to a file."""
-    if sys.stdin.isatty():
-        return getpass.getpass("Login OTP: ").strip()
-    line = sys.stdin.readline()
-    if not line:
-        raise RuntimeError("No OTP was sent on stdin.")
-    return line.strip()
+def _after_login(page: Page) -> None:
+    record.write_status("logging-in", "Logged in. Opening your accounts…")
+    popups.dismiss(page)  # offers, KYC/profile nags, password-expiry reminders
 
 
-def _otp_accepted(page: Page) -> bool:
-    """A correct OTP moves the page off the "Two-Factor Authentication" screen
-    (its title) within a few seconds; a wrong one stays on it. The OTP inputs
-    stay in the page markup after login, so their visibility can't be used."""
-    for _ in range(30):
+def _otp_result(page: Page) -> str:
+    """"ok" once the dashboard shows; "wrong" if the code was refused;
+    "expired"; "kicked" if Axis sent us back to the login form."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if page.locator(DASHBOARD_READY).count() and page.locator(DASHBOARD_READY).first.is_visible():
+            return "ok"
+        if page.locator(CUSTOMER_ID_INPUT).count() and page.locator(CUSTOMER_ID_INPUT).first.is_visible():
+            return "kicked"
+        text = _error_text(page)
+        if re.search(r"expired|time ?out", text, re.I):
+            return "expired"
+        if re.search(r"attempts|exceeded|locked", text, re.I):
+            raise ActionNeeded("Too many wrong codes; Axis ended the login. Wait a while, then fetch again.")
+        if text:
+            return "wrong"
+        if page.locator(popups.DIALOGS).count():
+            popups.dismiss(page)
         page.wait_for_timeout(500)
-        if "Two-Factor" not in page.title():
-            return True
+    return "wrong" if "Two-Factor" in page.title() else "kicked"
+
+
+def _resend(page: Page) -> bool:
+    link = page.locator(OTP_RESEND)
+    if link.count() and link.first.is_visible():
+        link.first.click()
+        return True
     return False
 
 
 def _enter_otp(page: Page) -> None:
-    config.OUTPUT_DIR.mkdir(exist_ok=True)
-    try:
-        page.wait_for_selector(OTP_INPUT, state="visible", timeout=20000)
-    except PlaywrightTimeoutError:
-        (config.OUTPUT_DIR / "debug_after_login.html").write_text(page.content(), encoding="utf-8")
-        raise RuntimeError(
-            "No OTP screen appeared after login. The page was saved to "
-            "output/debug_after_login.html for inspection."
-        )
-
     boxes = page.locator(OTP_INPUT)
+    digits = boxes.count()
+    wrong = resends = 0
     message = "Enter the Login OTP from your Axis Mobile App."
     while True:
-        record.write_status("otp-needed", message, digits=boxes.count())
+        record.write_status("otp-needed", message, digits=digits)
         print(message, flush=True)
-        otp = _read_otp()
-        digits = boxes.count()
+        drain_stdin()
+        otp = read_line("Login OTP (or 'resend'): ", hidden=True, timeout=OTP_WAIT_S)
+        if otp is None:
+            raise FetchError("No OTP was entered within 5 minutes.")
+        if otp.lower() in ("r", "resend"):
+            if resends < MAX_RESENDS and _resend(page):
+                resends += 1
+                message = "A new code was requested. Enter it when it arrives."
+            else:
+                message = "A new code can't be requested right now. Enter the current one."
+            continue
         if not otp.isdigit() or len(otp) != digits:
-            # Empty or wrong length: ask again without touching the page.
             message = f"Enter the {digits}-digit OTP. The last entry was empty or not {digits} digits."
             continue
         for i, digit in enumerate(otp):
             boxes.nth(i).fill(digit)
         del otp
-        page.locator(OTP_CONFIRM_BUTTON).click()
-        if _otp_accepted(page):
-            break
-        message = "That OTP was wrong. Enter it again."
-
-    record.write_status("logging-in", "OTP accepted. Opening your accounts…")
-    (config.OUTPUT_DIR / "debug_otp_done.html").write_text(page.content(), encoding="utf-8")
+        confirm = page.locator(OTP_CONFIRM_BUTTON).first
+        try:
+            confirm.wait_for(state="visible", timeout=5000)
+            page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
+                                   arg=confirm.element_handle(), timeout=5000)
+        except PlaywrightTimeoutError:
+            message = "The code boxes didn't take the digits. Enter the OTP again."
+            continue
+        confirm.click()
+        record.write_status("otp-checking", "Checking the OTP…")
+        result = _otp_result(page)
+        if result == "ok":
+            return
+        if result == "kicked":
+            fail(page, config.OUTPUT_DIR, "after-otp", "Axis returned to the login page after the OTP. Fetch again")
+        for i in range(digits):
+            boxes.nth(i).fill("")
+        if result == "expired":
+            if resends < MAX_RESENDS and _resend(page):
+                resends += 1
+                message = "That code expired. A new one was sent; enter it."
+                continue
+            raise FetchError("The OTP expired. Fetch again.")
+        wrong += 1
+        if wrong >= MAX_WRONG_OTPS:
+            raise ActionNeeded(f"{wrong} wrong OTPs; stopped so Axis doesn't lock the login. Fetch again later.")
+        message = f"That OTP was wrong (try {wrong} of {MAX_WRONG_OTPS}). Enter it again."
