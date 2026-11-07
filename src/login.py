@@ -12,7 +12,7 @@ import time
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from . import config, popups, record
+from . import config, human, popups, record
 from .guard import ActionNeeded, FetchError, drain_stdin, fail, first_line, read_line
 
 CUSTOMER_ID_INPUT = "#custid"
@@ -76,11 +76,14 @@ def _error_text(page: Page) -> str:
 
 def login(page: Page) -> None:
     popups.dismiss(page)
-    page.locator(CUSTOMER_ID_INPUT).fill(config.AXIS_USERNAME)
-    page.locator(PASSWORD_INPUT).fill(config.AXIS_PASSWORD)
+    human.pause(1.5, 3.5, page)          # a person reads the page first
+    human.type_text(page.locator(CUSTOMER_ID_INPUT), config.AXIS_USERNAME)
+    human.pause(0.5, 1.5, page)
+    human.type_text(page.locator(PASSWORD_INPUT), config.AXIS_PASSWORD)
     if page.locator(CAPTCHA_INPUT).count() and page.locator(CAPTCHA_INPUT).first.is_visible():
         raise ActionNeeded("Axis is asking for a CAPTCHA. Log in once on the Axis website, then fetch again.")
-    page.locator(LOGIN_BUTTON).click()
+    human.pause(0.6, 1.6, page)
+    human.click(page.locator(LOGIN_BUTTON))
 
     outcome = _wait_any(page, {
         "otp": page.locator(OTP_INPUT),
@@ -146,12 +149,12 @@ def answer_security_questions(page: Page) -> bool:
         chosen.append(answer)
     record.write_status("logging-in", "Answering the Axis security question…")
     for i, answer in enumerate(chosen[:inputs.count()]):
-        inputs.nth(i).fill(answer)
+        human.type_text(inputs.nth(i), answer)
     del chosen
     confirm = page.locator(OTP_CONFIRM_BUTTON).first
     page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
                            arg=confirm.element_handle(), timeout=8000)
-    confirm.click()
+    human.click(confirm)
     page.wait_for_timeout(1500)
     if SECURITY_TITLE.lower() in page.locator("body").inner_text(timeout=2000).lower() and _error_text(page):
         raise ActionNeeded("Axis refused the security answer in .env. Check AXIS_SECURITY_ANSWERS, then fetch again. "
@@ -223,7 +226,7 @@ def _enter_otp(page: Page) -> None:
             message = f"Enter the {digits}-digit OTP. The last entry was empty or not {digits} digits."
             continue
         for i, digit in enumerate(otp):
-            boxes.nth(i).fill(digit)
+            human.type_text(boxes.nth(i), digit)
         del otp
         confirm = page.locator(OTP_CONFIRM_BUTTON).first
         try:
@@ -233,7 +236,7 @@ def _enter_otp(page: Page) -> None:
         except PlaywrightTimeoutError:
             message = "The code boxes didn't take the digits. Enter the OTP again."
             continue
-        confirm.click()
+        human.click(confirm)
         record.write_status("otp-checking", "Checking the OTP…")
         result = _otp_result(page)
         if result == "ok":
