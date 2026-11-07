@@ -121,6 +121,13 @@ def _security_answers() -> list[tuple[str, str]]:
     return pairs
 
 
+def _on_security_page(page: Page) -> bool:
+    try:
+        return SECURITY_TITLE.lower() in page.locator("body").inner_text(timeout=2000).lower()
+    except PlaywrightError:
+        return False
+
+
 def answer_security_questions(page: Page) -> bool:
     """Axis shows "Verification of Security Questions" (a full page, not a
     popup) when it sees a new browser. Answers it from AXIS_SECURITY_ANSWERS
@@ -151,12 +158,25 @@ def answer_security_questions(page: Page) -> bool:
     for i, answer in enumerate(chosen[:inputs.count()]):
         human.type_text(inputs.nth(i), answer)
     del chosen
-    confirm = page.locator(OTP_CONFIRM_BUTTON).first
-    page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
-                           arg=confirm.element_handle(), timeout=8000)
+    confirm = page.locator("button:text-matches('^\\s*confirm\\s*$', 'i')").first
+    human.pause(0.5, 1.2, page)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            ready = confirm.is_visible() and confirm.is_enabled() \
+                and "mat-button-disabled" not in (confirm.get_attribute("class") or "")
+        except PlaywrightError:
+            ready = False        # the page changed under us
+        if ready:
+            break
+        if not _on_security_page(page):
+            return True          # Axis already moved on
+        page.wait_for_timeout(300)
+    else:
+        fail(page, config.OUTPUT_DIR, "security-confirm", "The Confirm button on the Axis security page never became active")
     human.click(confirm)
     page.wait_for_timeout(1500)
-    if SECURITY_TITLE.lower() in page.locator("body").inner_text(timeout=2000).lower() and _error_text(page):
+    if _on_security_page(page) and _error_text(page):
         raise ActionNeeded("Axis refused the security answer in .env. Check AXIS_SECURITY_ANSWERS, then fetch again. "
                            "Stopped so Axis doesn't lock the login.")
     return True
