@@ -105,9 +105,67 @@ def login(page: Page) -> None:
     _after_login(page)
 
 
+SECURITY_TITLE = "Verification of Security Questions"
+SECURITY_INPUT = "input:visible:not([type=hidden]):not([type=checkbox]):not([type=radio])"
+
+
+def _security_answers() -> list[tuple[str, str]]:
+    pairs = []
+    for part in config.AXIS_SECURITY_ANSWERS.split(";"):
+        key, _, answer = part.partition("=")
+        if key.strip() and answer.strip():
+            pairs.append((key.strip().lower(), answer.strip()))
+    return pairs
+
+
+def answer_security_questions(page: Page) -> bool:
+    """Axis shows "Verification of Security Questions" (a full page, not a
+    popup) when it sees a new browser. Answers it from AXIS_SECURITY_ANSWERS
+    in .env. Returns False when that page is not showing. An unknown question
+    stops the run with the question's text and the .env line to add, and the
+    page is saved; the answers are never printed."""
+    try:
+        body = page.locator("body").inner_text(timeout=2000)
+    except PlaywrightError:
+        return False
+    if SECURITY_TITLE.lower() not in body.lower():
+        return False
+    questions = [" ".join(q.split()) for q in re.findall(r"Q\d+\s*\.\s*(.+?\?)", body)]
+    inputs = page.locator(SECURITY_INPUT)
+    if not questions or not inputs.count():
+        fail(page, config.OUTPUT_DIR, "security-questions", "Axis asked security questions that I could not read")
+    known = _security_answers()
+    chosen = []
+    for question in questions:
+        answer = next((a for key, a in known if key in question.lower()), None)
+        if answer is None:
+            raise ActionNeeded(
+                f"Axis asks a security question: \"{question}\". Add its answer to .env as "
+                "AXIS_SECURITY_ANSWERS=\"<word from the question>=<answer>\" (separate more with ;), "
+                "then fetch again.")
+        chosen.append(answer)
+    record.write_status("logging-in", "Answering the Axis security question…")
+    for i, answer in enumerate(chosen[:inputs.count()]):
+        inputs.nth(i).fill(answer)
+    del chosen
+    confirm = page.locator(OTP_CONFIRM_BUTTON).first
+    page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
+                           arg=confirm.element_handle(), timeout=8000)
+    confirm.click()
+    page.wait_for_timeout(1500)
+    if SECURITY_TITLE.lower() in page.locator("body").inner_text(timeout=2000).lower() and _error_text(page):
+        raise ActionNeeded("Axis refused the security answer in .env. Check AXIS_SECURITY_ANSWERS, then fetch again. "
+                           "Stopped so Axis doesn't lock the login.")
+    return True
+
+
 def _after_login(page: Page) -> None:
     record.write_status("logging-in", "Logged in. Opening your accounts…")
     popups.dismiss(page)  # offers, KYC/profile nags, password-expiry reminders
+    for _ in range(3):    # a new-browser question page, then maybe a "What's New" popup after it
+        if not answer_security_questions(page):
+            break
+        popups.dismiss(page)
 
 
 def _otp_result(page: Page) -> str:
@@ -119,6 +177,8 @@ def _otp_result(page: Page) -> str:
             return "ok"
         if page.locator(CUSTOMER_ID_INPUT).count() and page.locator(CUSTOMER_ID_INPUT).first.is_visible():
             return "kicked"
+        if answer_security_questions(page):
+            continue
         text = _error_text(page)
         if re.search(r"expired|time ?out", text, re.I):
             return "expired"
