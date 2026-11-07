@@ -158,7 +158,7 @@ def answer_security_questions(page: Page) -> bool:
     for i, answer in enumerate(chosen[:inputs.count()]):
         human.type_text(inputs.nth(i), answer)
     del chosen
-    confirm = page.locator("button:text-matches('^\\s*confirm\\s*$', 'i')").first
+    confirm = page.locator(OTP_CONFIRM_BUTTON).first
     human.pause(0.5, 1.2, page)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
