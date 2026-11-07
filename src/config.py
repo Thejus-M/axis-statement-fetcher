@@ -19,3 +19,9 @@ AXIS_ACCOUNT_LAST4 = os.environ.get("AXIS_ACCOUNT_LAST4", "")
 # when it contains the keyword, e.g. "teacher=Blue;pet=Rex" answers "What is
 # the color of your teacher's eyes?" with "Blue". Never printed or logged.
 AXIS_SECURITY_ANSWERS = os.environ.get("AXIS_SECURITY_ANSWERS", "")
+# Or one pair of variables per question: AXIS_SECURITY_KEY_1 is a word from the
+# question and AXIS_SECURITY_ANSWER_1 is its answer (1 to 5).
+for _n in range(1, 6):
+    _key, _answer = os.environ.get(f"AXIS_SECURITY_KEY_{_n}", "").strip(), os.environ.get(f"AXIS_SECURITY_ANSWER_{_n}", "").strip()
+    if _key and _answer:
+        AXIS_SECURITY_ANSWERS += f";{_key}={_answer}"
