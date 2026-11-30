@@ -50,6 +50,88 @@ def current_balance(page: Page) -> float | None:
     return float(match.group(1).replace(",", "")) if match else None
 
 
+# The Accounts page lists the last ten transactions as Axis shows them now. The Detailed statement lists a
+# payment only once Axis has posted it, so a payment made minutes ago is on the website (its balance and
+# this list) but not in the statement (2026-11-30: a second ₹3,000 was missing). Each row has
+# Date / Description / Amount cells (class hideForWeb), the description in #last_ten<n>toolMob.
+_RECENT_JS = """() => [...document.querySelectorAll('[id^="last_ten"][id$="toolMob"]')].map(d => {
+  const row = d.closest('mat-row') || d.parentElement;
+  const cell = {};
+  for (const b of row.querySelectorAll('.hideForWeb')) {
+    const label = (b.querySelector('.tableData') || {}).innerText || '';
+    const pre = b.querySelector('pre');
+    if (pre) cell[label.trim()] = pre.innerText;
+  }
+  return { date: cell['Date'] || '', description: d.innerText || cell['Description'] || '', amount: cell['Amount'] || '' };
+})"""
+
+
+def recent_rows(page: Page) -> list[dict] | None:
+    """The last-ten list on the Accounts page: [{iso_date, description, amount}], newest first as shown.
+    None when the list is not there or a row cannot be read (then nothing is added from it)."""
+    from .transactions import _clean, _iso, _money
+    try:
+        items = page.evaluate(_RECENT_JS)
+    except Exception:
+        return None
+    out = []
+    for it in items or []:
+        iso, amount = _iso(it.get("date", "")), _money(it.get("amount", ""))
+        if iso is None or amount is None:
+            return None
+        out.append({"iso_date": iso, "description": _clean(it.get("description", "")), "amount": amount})
+    return out
+
+
+def missing_from_statement(recent: list[dict], txns: list[Txn]) -> list[dict]:
+    """The recent rows the statement does not have yet. Matched by date and amount, counted (two equal
+    payments on one day stay two): first the rows whose description is the same on both pages, then the
+    rest by date and amount alone, so a small text difference between the two pages never makes a copy."""
+    pool: dict[tuple, list[str]] = {}
+    for t in txns:
+        pool.setdefault((t.iso_date, round(t.amount * 100)), []).append(t.description)
+    key = lambda r: (r["iso_date"], round(r["amount"] * 100))
+    left = []
+    for r in recent:                      # pass 1: the same description
+        have = pool.get(key(r)) or []
+        if r["description"] in have:
+            have.remove(r["description"])
+        else:
+            left.append(r)
+    out = []
+    for r in left:                        # pass 2: date and amount only
+        have = pool.get(key(r)) or []
+        if have:
+            have.pop(0)
+        else:
+            out.append(r)
+    return out
+
+
+def to_pending_rows(missing: list[dict], last4: str) -> list[dict]:
+    """Rows for the payments the website shows but the statement does not list yet: saved as pending
+    (status unsettled) and replaced on every fetch, until the statement lists them."""
+    seen: dict[str, int] = {}
+    rows = []
+    for r in missing:
+        key = f"{r['iso_date']}|{r['description']}|{r['amount']:.2f}|{last4}"
+        n = seen.get(key, 0)
+        seen[key] = n + 1
+        rid = "axis-p-" + hashlib.sha256(f"{key}|{n}".encode("utf-8")).hexdigest()[:16]
+        rows.append({"id": rid, "date": r["iso_date"], "merchant": r["description"], "amount": r["amount"],
+                     "currency": "INR", "bank": "AXIS", "accountType": "checking", "last4": last4,
+                     "source": "bank-recent", "rawStatementRowId": rid, "status": "unsettled"})
+    return rows
+
+
+def write_pending(rows: list[dict], last4: str, since: str) -> None:
+    """The pending snapshot for the account: replaces the last one (txdb replace_unsettled moves a review,
+    bill or split to the posted row once the statement lists it)."""
+    conn = store.conn()
+    aid = store.ingest.ensure_account(conn, "AXIS", "checking", last4)
+    store.ingest.replace_unsettled(conn, aid, rows, since=since)
+
+
 def to_widget_rows(txns: list[Txn], last4: str) -> list[dict]:
     """Widget rows, oldest first. The id hashes date, description, amount and
     account; the n-th identical row on the same day gets "|n" added, so two
@@ -91,6 +173,13 @@ def write_transactions(new_rows: list[dict], last4: str, start: str, end: str) -
         row["raw"].update(window_start=start, window_end=end)
     added = store.ingest.replace_window(conn, aid, new_rows, start, end)
     return added, store.ingest.count(conn, "AXIS")
+
+
+def balance_off(last4: str) -> bool:
+    """True when the website's balance and the saved rows still disagree (txdb reconcile, "current")."""
+    conn = store.conn()
+    aid = store.ingest.account_id("AXIS", "checking", last4)
+    return any(p["kind"] == "current" and p["account"] == aid for p in store.queries.reconcile(conn, "AXIS"))
 
 
 def write_balance(last4: str, balance: float | None) -> None:

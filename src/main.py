@@ -43,6 +43,11 @@ def run() -> str:
                 fail(page, config.OUTPUT_DIR, "accounts", "The Axis Accounts page didn't open")
             last4 = record.account_last4(page)
             balance = record.current_balance(page)
+            # what the website shows now, also the payments the statement does not list yet
+            recent = record.recent_rows(page)
+            accounts_html = ""
+            with suppress(Exception):
+                accounts_html = page.content()
 
             record.write_status("reading-statements", "Reading detailed statements…")
             statements.open_statements_tab(page)
@@ -56,11 +61,25 @@ def run() -> str:
                 rows = transactions.collect_all(page, on_page=lambda: popups.dismiss(page))
                 transactions.check_complete(rows, expected)
 
-            # Only reached when the read is complete and checked.
-            record.write_balance(last4, balance)
+            # Only reached when the read is complete and checked. The rows first, then the payments the
+            # website shows that the statement does not list yet (pending), then the balance (which works
+            # out every row's balance after, pending ones too).
             added, total = record.write_transactions(
                 record.to_widget_rows(rows, last4), last4, start.isoformat(), end.isoformat())
+            pending = []
+            if recent is not None:
+                pending = record.to_pending_rows(record.missing_from_statement(recent, rows), last4)
+                record.write_pending(pending, last4, since="")
+            record.write_balance(last4, balance)
             note = "" if balance is not None else " (balance not read)"
+            if recent is None:
+                note += " (the recent list was not read)"
+            if pending:
+                note += f" ({len(pending)} not in the statement yet, shown as pending)"
+            if record.balance_off(last4) and accounts_html:
+                # the website's balance and the rows still disagree: keep the page to see why
+                with suppress(Exception):
+                    (config.OUTPUT_DIR / "debug_recent.html").write_text(accounts_html, encoding="utf-8")
             if sys.stdout.isatty():  # the widget log gets counts only
                 transactions.print_table(rows)
             return f"Axis: {added} new, {len(rows)} in the last {statements.MAX_RANGE_DAYS} days, {total} saved{note}.", added, total
