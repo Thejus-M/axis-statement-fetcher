@@ -12,6 +12,7 @@ from . import config, popups
 from .guard import atomic_write_json, dump, log_note, read_json_list
 
 CARDS_NAV = "#navList5"
+DEPOSITS_NAV = "#navList2"  # FDRD: fixed and recurring deposits
 CARD_TILE = "app-cards-flyout .dbcard-container"
 CARD_OPEN = "[id$='CC_CCLANDP']"
 KNOWN_FILE = "axis_cards.json"
@@ -81,6 +82,27 @@ def _save_card_pages(page: Page, index: int, last4: str) -> None:
             print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}-{label}"), flush=True)
 
 
+def snapshot_deposits(page: Page) -> None:
+    """Saves the FDRD menu and each deposit it links to (for the FD reader)."""
+    try:
+        popups.dismiss(page)
+        page.locator(DEPOSITS_NAV).click(timeout=15000)
+        page.wait_for_timeout(6000)
+        popups.dismiss(page)
+        print("deposit page saved:", dump(page, config.OUTPUT_DIR, "fd-menu"), flush=True)
+        items = page.locator("[id$='CLANDP'], .dbcard-container").filter(has_text=re.compile(r"deposit|FD|RD", re.I))
+        for i in range(min(items.count(), 8)):
+            with suppress(Exception):
+                page.locator(DEPOSITS_NAV).click(timeout=10000)
+                page.wait_for_timeout(4000)
+                items.nth(i).click(timeout=8000)
+                page.wait_for_timeout(6000)
+                popups.dismiss(page)
+                print("deposit page saved:", dump(page, config.OUTPUT_DIR, f"fd-{i}"), flush=True)
+    except Exception as exc:
+        log_note("FD", f"snapshot skipped: {exc!r}"[:200])
+
+
 def run(page: Page) -> str:
     """Lists the cards, notes new ones and saves each card's pages. Returns a note for the summary line."""
     try:
@@ -98,6 +120,7 @@ def run(page: Page) -> str:
             _save_card_pages(page, i, c["last4"])
         except Exception as exc:
             log_note("CARDS", f"****{c['last4']} skipped: {exc!r}"[:200])
+    snapshot_deposits(page)
     note = f" ({len(cards)} credit card{'s' if len(cards) != 1 else ''}"
     note += f", new: {', '.join('****' + n for n in new)})" if new else ")"
     return note
