@@ -11,7 +11,7 @@ from contextlib import suppress
 
 from playwright.sync_api import sync_playwright
 
-from . import browser, config, login, popups, record, statements, transactions
+from . import browser, cards, config, login, popups, record, statements, transactions
 from .guard import ActionNeeded, FetchError, fail, install_page_guards, run_main
 
 ACCOUNTS_NAV = "#navList1"
@@ -80,6 +80,7 @@ def run() -> str:
                 # the website's balance and the rows still disagree: keep the page to see why
                 with suppress(Exception):
                     (config.OUTPUT_DIR / "debug_recent.html").write_text(accounts_html, encoding="utf-8")
+            note += cards.run(page)
             if sys.stdout.isatty():  # the widget log gets counts only
                 transactions.print_table(rows)
             return f"Axis: {added} new, {len(rows)} in the last {statements.MAX_RANGE_DAYS} days, {total} saved{note}.", added, total

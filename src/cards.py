@@ -1,0 +1,103 @@
+"""Axis credit cards. Every run lists all credit cards in the CARDS menu, so a
+new card is found with no config change. The card details are not read yet:
+for now each card's pages are saved (output/debug/, private) so the reader can
+be built from real selectors. Never stops the run: failures are logged."""
+import re
+from contextlib import suppress
+from datetime import date
+
+from playwright.sync_api import Page
+
+from . import config, popups
+from .guard import atomic_write_json, dump, log_note, read_json_list
+
+CARDS_NAV = "#navList5"
+CARD_TILE = "app-cards-flyout .dbcard-container"
+CARD_OPEN = "[id$='CC_CCLANDP']"
+KNOWN_FILE = "axis_cards.json"
+_NUMBER_RE = re.compile(r"\b\d{4}-X{4}-X{4}-(\d{4})\b")
+_TAB_RE = re.compile(r"transactions|statement|unbilled|billed", re.I)
+
+
+def open_menu(page: Page) -> None:
+    popups.dismiss(page)
+    page.locator(CARDS_NAV).click(timeout=15000)
+    page.locator("app-cards-flyout").first.wait_for(state="visible", timeout=20000)
+
+
+def parse_cards(tiles: list[str]) -> list[dict]:
+    """[{last4, name}] from the text of each credit card tile. Only the last 4 digits are kept."""
+    out, seen = [], set()
+    for text in tiles:
+        m = _NUMBER_RE.search(text)
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        lines = [l.strip() for l in text.splitlines() if l.strip() and not _NUMBER_RE.search(l)]
+        name = next((l for l in lines if "card" in l.lower()), lines[0] if lines else "")
+        out.append({"last4": m.group(1), "name": name})
+    return out
+
+
+def list_cards(page: Page) -> list[dict]:
+    open_menu(page)
+    tiles = page.locator(CARD_TILE)
+    return parse_cards([tiles.nth(i).inner_text() for i in range(tiles.count())])
+
+
+def note_new(cards: list[dict]) -> list[str]:
+    """Adds unseen cards to output/axis_cards.json; returns the last4 of the new ones."""
+    path = config.OUTPUT_DIR / KNOWN_FILE
+    known = read_json_list(path)
+    have = {c.get("last4") for c in known}
+    new = [c for c in cards if c["last4"] not in have]
+    if new:
+        today = date.today().isoformat()
+        known += [{**c, "first_seen": today} for c in new]
+        atomic_write_json(path, known)
+        for c in new:
+            print(f"New Axis credit card found: ****{c['last4']} ({c['name']})", flush=True)
+    return [c["last4"] for c in new]
+
+
+def _save_card_pages(page: Page, index: int, last4: str) -> None:
+    open_menu(page)
+    page.locator(CARD_OPEN).nth(index).click(timeout=10000)
+    page.wait_for_timeout(8000)
+    popups.dismiss(page)
+    print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}"), flush=True)
+    tabs = page.locator("[role=tab], a, button").filter(has_text=_TAB_RE)
+    labels = []
+    for i in range(min(tabs.count(), 8)):
+        with suppress(Exception):
+            if tabs.nth(i).is_visible():
+                labels.append((i, tabs.nth(i).inner_text().strip()[:40]))
+    log_note("CARDS", f"****{last4} tabs: {[l for _, l in labels]}")
+    for i, label in labels:
+        with suppress(Exception):
+            tabs.nth(i).click(timeout=8000)
+            page.wait_for_timeout(6000)
+            popups.dismiss(page)
+            print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}-{label}"), flush=True)
+
+
+def run(page: Page) -> str:
+    """Lists the cards, notes new ones and saves each card's pages. Returns a note for the summary line."""
+    try:
+        cards = list_cards(page)
+    except Exception as exc:
+        log_note("CARDS", f"card list not read: {exc!r}"[:200])
+        return " (cards not read)"
+    new = []
+    try:
+        new = note_new(cards)
+    except Exception as exc:
+        log_note("CARDS", f"axis_cards.json not updated: {exc!r}"[:200])
+    for i, c in enumerate(cards):
+        try:
+            _save_card_pages(page, i, c["last4"])
+        except Exception as exc:
+            log_note("CARDS", f"****{c['last4']} skipped: {exc!r}"[:200])
+    note = f" ({len(cards)} credit card{'s' if len(cards) != 1 else ''}"
+    note += f", new: {', '.join('****' + n for n in new)})" if new else ")"
+    return note
