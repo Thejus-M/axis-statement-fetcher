@@ -32,41 +32,69 @@ def open_menu(page: Page) -> None:
     flyout.wait_for(state="visible", timeout=20000)
 
 
+def _wait_new_tab(page: Page, before: int, seconds: int = 25) -> Page | None:
+    """The card site opens in a new tab, sometimes many seconds after the click."""
+    ctx = page.context
+    for _ in range(seconds * 2):
+        if len(ctx.pages) > before:
+            new = ctx.pages[-1]
+            with suppress(Exception):
+                new.wait_for_load_state("domcontentloaded", timeout=30000)
+            with suppress(Exception):
+                new.wait_for_load_state("networkidle", timeout=20000)
+            return new
+        page.wait_for_timeout(500)
+    return None
+
+
 def open_card(page: Page, index: int, last4: str) -> Page | None:
-    """Opens one card from the flyout and returns the page that shows it.
-    The card can open in a new tab (Axis asks for pop-ups to be allowed), so a
-    new tab is caught. Returns None when the click opens nothing: the main page
-    then still shows the savings account, which must not be saved as the card."""
-    open_menu(page)
+    """Opens one credit card and returns the new tab that shows it (Axis opens
+    the card site in a new tab with its own UI). Tries the card in the CARDS
+    menu first, then the dashboard's CREDIT CARDS tab. Returns None when no
+    click opens a tab: the main page then still shows the savings account,
+    which must never be saved as the card."""
+    ctx = page.context
     # Found by the card number, never by position: the Debit Cards box ("Apply")
     # has the same tile class and comes first, so nth(index) opened the debit side.
-    number = page.locator("app-cards-flyout").get_by_text(re.compile(rf"X{{4}}-{last4}\b")).first
-    row = page.locator(CARD_OPEN).filter(has_text=last4).first
-    targets = [number, row]
-    ctx = page.context
-    for target in targets:
-        before_url, before_pages = page.url, len(ctx.pages)
+    flyout = lambda: page.locator("app-cards-flyout")
+    targets = [
+        ("number", lambda: flyout().get_by_text(re.compile(rf"X{{4}}-{last4}\b")).first),
+        ("name", lambda: page.locator(CARD_OPEN).filter(has_text=last4).locator(".card-type").first),
+        ("row", lambda: page.locator(CARD_OPEN).filter(has_text=last4).first),
+        ("tile", lambda: page.locator(CARD_TILE).filter(has_text=last4).first),
+        ("image", lambda: page.locator(CARD_TILE).filter(has_text=last4).locator("app-mx-img").first),
+    ]
+    for name, target in targets:
         with suppress(Exception):
-            target.scroll_into_view_if_needed(timeout=5000)
-            target.click(timeout=8000)
-        for _ in range(20):  # up to 10 s for a new tab or a page change
-            if len(ctx.pages) > before_pages:
-                new = ctx.pages[-1]
-                with suppress(Exception):
-                    new.wait_for_load_state("domcontentloaded", timeout=30000)
-                log_note("CARDS", f"card {index} opened in a new tab: {new.url[:120]}")
-                return new
-            flyout_open = page.locator("app-cards-flyout").first.is_visible()
-            if page.url != before_url or not flyout_open:
-                page.wait_for_timeout(4000)
-                if page.locator("body").inner_text().count(last4) > 0:
-                    log_note("CARDS", f"card {index} opened here: {page.url[:120]}")
-                    return page
-                break
-            page.wait_for_timeout(500)
-        open_menu(page)
-    log_note("CARDS", f"card {index}: no click opened a card page")
-    print("card flyout saved:", dump(page, config.OUTPUT_DIR, f"card-{index}-flyout"), flush=True)
+            open_menu(page)
+        before = len(ctx.pages)
+        try:
+            t = target()
+            t.scroll_into_view_if_needed(timeout=5000)
+            t.click(timeout=8000)
+        except Exception as exc:
+            log_note("CARDS", f"****{last4} {name} click failed: {exc!r}"[:300])
+            continue
+        new = _wait_new_tab(page, before)
+        if new is not None:
+            log_note("CARDS", f"****{last4} opened in a new tab by the {name} click: {new.url[:120]}")
+            return new
+        log_note("CARDS", f"****{last4} {name} click opened no tab")
+    # Fallback: the dashboard's CREDIT CARDS tab, then the card listed there.
+    with suppress(Exception):
+        popups.dismiss(page)
+        page.locator("#navList0, [id^='navList']").filter(has_text=re.compile("dashboard", re.I)).first.click(timeout=10000)
+        page.wait_for_timeout(5000)
+        page.get_by_text(re.compile(r"^\s*CREDIT CARDS\s*$", re.I)).first.click(timeout=10000)
+        page.wait_for_timeout(4000)
+        before = len(ctx.pages)
+        page.get_by_text(re.compile(last4)).first.click(timeout=10000)
+        new = _wait_new_tab(page, before)
+        if new is not None:
+            log_note("CARDS", f"****{last4} opened in a new tab from the dashboard: {new.url[:120]}")
+            return new
+    log_note("CARDS", f"****{last4}: no click opened the card tab")
+    print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}-not-opened"), flush=True)
     return None
 
 
@@ -118,10 +146,20 @@ def _save_card_pages(page: Page, index: int, last4: str) -> None:
             page.bring_to_front()
 
 
+def _save_text(page: Page, name: str) -> None:
+    """The page's visible text next to its dump, private (for the card reader)."""
+    with suppress(Exception):
+        path = config.OUTPUT_DIR / "debug" / f"{date.today():%Y%m%d}-{name}.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(page.url + "\n\n" + page.locator("body").inner_text(), encoding="utf-8")
+        path.chmod(0o600)
+
+
 def _save_tabs(page: Page, last4: str) -> None:
     page.wait_for_timeout(8000)
     popups.dismiss(page)
     print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}"), flush=True)
+    _save_text(page, f"card-{last4}")
     tabs = page.locator("[role=tab], a, button").filter(has_text=_TAB_RE)
     labels = []
     for i in range(min(tabs.count(), 8)):
@@ -135,6 +173,7 @@ def _save_tabs(page: Page, last4: str) -> None:
             page.wait_for_timeout(6000)
             popups.dismiss(page)
             print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}-{label}"), flush=True)
+            _save_text(page, f"card-{last4}-{re.sub(r'[^a-z0-9]+', '-', label.lower())}")
 
 
 def snapshot_deposits(page: Page) -> None:
