@@ -68,3 +68,17 @@ class ReadsThePage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_plan_windows_default_and_full():
+    from datetime import date
+    from src.statements import plan_windows, MAX_RANGE_DAYS
+    today = date(2026, 12, 5)
+    assert plan_windows(today, date(2026, 12, 1), False) == [(date(2026, 11, 24), today)]
+    # a last row older than a year is capped at one 364-day window
+    (s, e), = plan_windows(today, date(2020, 1, 1), False)
+    assert (e - s).days == MAX_RANGE_DAYS
+    full = plan_windows(today, date(2026, 12, 1), True)
+    assert full[0] == (date(2025, 12, 6), today)
+    assert all((a[0] - b[1]).days == 1 for a, b in zip(full, full[1:]))
+    assert plan_windows(today, None, False) == full

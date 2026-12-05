@@ -175,6 +175,15 @@ def write_transactions(new_rows: list[dict], last4: str, start: str, end: str) -
     return added, store.ingest.count(conn, "AXIS")
 
 
+def last_saved(last4: str) -> "date | None":
+    """Date of the newest settled row saved for this account, or None."""
+    from datetime import date
+    conn = store.conn()
+    aid = store.ingest.account_id("AXIS", "checking", last4)
+    row = conn.execute("SELECT MAX(date) FROM transactions WHERE account_id = ? AND status = 'settled'", (aid,)).fetchone()
+    return date.fromisoformat(row[0][:10]) if row and row[0] else None
+
+
 def balance_off(last4: str) -> bool:
     """True when the website's balance and the saved rows still disagree (txdb reconcile, "current")."""
     conn = store.conn()

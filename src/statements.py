@@ -1,5 +1,5 @@
-"""Opens the Statements tab, picks a detailed statement for the last 364 days
-(Axis rejects ranges of 365 days or more) and submits it. Every step waits
+"""Opens the Statements tab, picks a detailed statement for one date window
+(Axis rejects ranges of 365 days or more; see plan_windows) and submits it. Every step waits
 for the page to show the result of the previous one, and a missing control
 dumps the page and stops with a clear message. Selectors confirmed from
 output/debug_statements.html."""
@@ -69,7 +69,7 @@ def _pick_date(page: Page, field_selector: str, target: date) -> None:
     calendar.wait_for(state="visible", timeout=10000)
     wanted = target.replace(day=1)
     period = calendar.locator(".mat-calendar-period-button")
-    for _ in range(30):
+    for _ in range(400):  # month by month; a full-history read goes back many years
         header = period.inner_text().strip()
         shown = _parse_header(header)
         if shown == wanted:
@@ -96,9 +96,27 @@ def _pick_date(page: Page, field_selector: str, target: date) -> None:
     fail(page, config.OUTPUT_DIR, "calendar", f"The date field shows {value!r} instead of {target:%d %b %Y}")
 
 
-def set_date_range(page: Page) -> tuple[date, date]:
-    end = date.today()
-    start = end - timedelta(days=MAX_RANGE_DAYS)
+OVERLAP_DAYS = 7
+OLDEST = date(2000, 1, 1)
+
+
+def plan_windows(today: date, last_saved: date | None, full: bool) -> list[tuple[date, date]]:
+    """Date windows to read, newest first. Default: from a week before the last
+    saved row up to today (one window, at most 364 days). Full (or nothing saved
+    yet): every 364-day window back to OLDEST; the caller stops at the first
+    window the bank has no rows for or will not let be picked."""
+    if not full and last_saved is not None:
+        start = max(last_saved - timedelta(days=OVERLAP_DAYS), today - timedelta(days=MAX_RANGE_DAYS))
+        return [(min(start, today), today)]
+    out, end = [], today
+    while end >= OLDEST:
+        start = max(end - timedelta(days=MAX_RANGE_DAYS), OLDEST)
+        out.append((start, end))
+        end = start - timedelta(days=1)
+    return out
+
+
+def set_date_range(page: Page, start: date, end: date) -> tuple[date, date]:
     _step(page, "From date", lambda: _pick_date(page, FROM_DATE, start))
     _step(page, "To date", lambda: _pick_date(page, TO_DATE, end))
     return start, end

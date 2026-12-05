@@ -1,13 +1,16 @@
 """Entry point: .venv/bin/python -m src.main
 
 Logs in (password, then the Login OTP), reads the Accounts page balance and
-the detailed statement for the last 364 days, checks the statement is
+the detailed statement from a week before the last saved row to today
+(--all: every 364-day window back to the first one the bank gives), checks the statement is
 complete (row count and running balance), and writes the output the
 Transactions widget reads (axis_transactions.json,
 axis_account_balances.json, axis-fetch-status.json). The status file always
 ends as done, error or cancelled (see guard.run_main)."""
+import os
 import sys
 from contextlib import suppress
+from datetime import date
 
 from playwright.sync_api import sync_playwright
 
@@ -15,6 +18,8 @@ from . import browser, cards, config, login, popups, record, statements, transac
 from .guard import ActionNeeded, FetchError, fail, install_page_guards, run_main
 
 ACCOUNTS_NAV = "#navList1"
+# Default: only from the last saved row to today. --all (or AXIS_ALL=1): every year the bank gives.
+FULL = "--all" in sys.argv[1:] or os.environ.get("AXIS_ALL") == "1"
 LOGOUT_BUTTON = ".logoutButtonDesktop"
 
 
@@ -52,23 +57,45 @@ def run() -> str:
             record.write_status("reading-statements", "Reading detailed statements…")
             statements.open_statements_tab(page)
             statements.choose_detailed(page)
-            start, end = statements.set_date_range(page)
-            print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
-            if statements.submit(page) == "empty":
-                rows = []
-            else:
-                expected = transactions.expected_count(page)
-                rows = transactions.collect_all(page, on_page=lambda: popups.dismiss(page))
-                transactions.check_complete(rows, expected)
+            today = date.today()
+            windows = statements.plan_windows(today, record.last_saved(last4), FULL)
+            rows, added, total, first_day = [], 0, 0, None
+            for i, (start, end) in enumerate(windows):
+                if i:
+                    record.write_status("reading-statements", f"Reading {start:%b %Y} to {end:%b %Y}…")
+                try:
+                    statements.set_date_range(page, start, end)
+                except FetchError:
+                    if i == 0:
+                        raise
+                    print(f"The bank does not offer dates before {end:%d %b %Y}: full history ends here.")
+                    break
+                print(f"Date range: {start:%d %b %Y} to {end:%d %b %Y}")
+                if statements.submit(page) == "empty":
+                    window_rows = []
+                else:
+                    expected = transactions.expected_count(page)
+                    window_rows = transactions.collect_all(page, on_page=lambda: popups.dismiss(page))
+                    transactions.check_complete(window_rows, expected)
+                if i and not window_rows:
+                    break  # an empty older window: nothing further back (and never wipe saved rows)
+                # each window is saved as soon as it is complete and checked
+                a, total = record.write_transactions(
+                    record.to_widget_rows(window_rows, last4), last4, start.isoformat(), end.isoformat())
+                added += a
+                rows += window_rows
+                if window_rows:
+                    first_day = start
+            start, end = windows[0]
 
             # Only reached when the read is complete and checked. The rows first, then the payments the
             # website shows that the statement does not list yet (pending), then the balance (which works
             # out every row's balance after, pending ones too).
-            added, total = record.write_transactions(
-                record.to_widget_rows(rows, last4), last4, start.isoformat(), end.isoformat())
             pending = []
             if recent is not None:
-                pending = record.to_pending_rows(record.missing_from_statement(recent, rows), last4)
+                # only the recent rows inside the newest window: older ones were not read this run
+                in_window = [r for r in recent if r["iso_date"] >= start.isoformat()]
+                pending = record.to_pending_rows(record.missing_from_statement(in_window, rows), last4)
                 record.write_pending(pending, last4, since="")
             record.write_balance(last4, balance)
             note = "" if balance is not None else " (balance not read)"
@@ -83,7 +110,8 @@ def run() -> str:
             note += cards.run(page)
             if sys.stdout.isatty():  # the widget log gets counts only
                 transactions.print_table(rows)
-            return f"Axis: {added} new, {len(rows)} in the last {statements.MAX_RANGE_DAYS} days, {total} saved{note}.", added, total
+            span = f"full history from {first_day:%d %b %Y}" if FULL and first_day else f"since {windows[-1][0]:%d %b %Y}"
+            return f"Axis: {added} new, {len(rows)} read ({span}), {total} saved{note}.", added, total
         finally:
             if logged_in:
                 with suppress(Exception):
