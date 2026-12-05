@@ -32,16 +32,16 @@ def open_menu(page: Page) -> None:
     flyout.wait_for(state="visible", timeout=20000)
 
 
-def _wait_new_tab(page: Page, before: int, seconds: int = 25) -> Page | None:
-    """The card site opens in a new tab, sometimes many seconds after the click."""
-    ctx = page.context
+def _wait_new_tab(page: Page, seen: list, before: int, seconds: int = 90) -> Page | None:
+    """The card site opens in a new tab, often well over 25 s after the click.
+    `seen` is filled by a context "page" listener, so a late tab is never missed."""
     for _ in range(seconds * 2):
-        if len(ctx.pages) > before:
-            new = ctx.pages[-1]
+        if len(seen) > before:
+            new = seen[-1]
             with suppress(Exception):
-                new.wait_for_load_state("domcontentloaded", timeout=30000)
+                new.wait_for_load_state("domcontentloaded", timeout=60000)
             with suppress(Exception):
-                new.wait_for_load_state("networkidle", timeout=20000)
+                new.wait_for_load_state("networkidle", timeout=30000)
             return new
         page.wait_for_timeout(500)
     return None
@@ -54,6 +54,8 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
     click opens a tab: the main page then still shows the savings account,
     which must never be saved as the card."""
     ctx = page.context
+    seen: list = []
+    ctx.on("page", seen.append)
     # Found by the card number, never by position: the Debit Cards box ("Apply")
     # has the same tile class and comes first, so nth(index) opened the debit side.
     flyout = lambda: page.locator("app-cards-flyout")
@@ -65,9 +67,12 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
         ("image", lambda: page.locator(CARD_TILE).filter(has_text=last4).locator("app-mx-img").first),
     ]
     for name, target in targets:
+        if seen:  # a tab from an earlier click came late: use it, do not click again
+            log_note("CARDS", f"****{last4} card tab came late: {seen[-1].url[:120]}")
+            return _wait_new_tab(page, seen, 0, 5)
         with suppress(Exception):
             open_menu(page)
-        before = len(ctx.pages)
+        before = len(seen)
         try:
             t = target()
             t.scroll_into_view_if_needed(timeout=5000)
@@ -75,7 +80,7 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
         except Exception as exc:
             log_note("CARDS", f"****{last4} {name} click failed: {exc!r}"[:300])
             continue
-        new = _wait_new_tab(page, before)
+        new = _wait_new_tab(page, seen, before)
         if new is not None:
             log_note("CARDS", f"****{last4} opened in a new tab by the {name} click: {new.url[:120]}")
             return new
@@ -87,9 +92,9 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
         page.wait_for_timeout(5000)
         page.get_by_text(re.compile(r"^\s*CREDIT CARDS\s*$", re.I)).first.click(timeout=10000)
         page.wait_for_timeout(4000)
-        before = len(ctx.pages)
+        before = len(seen)
         page.get_by_text(re.compile(last4)).first.click(timeout=10000)
-        new = _wait_new_tab(page, before)
+        new = _wait_new_tab(page, seen, before)
         if new is not None:
             log_note("CARDS", f"****{last4} opened in a new tab from the dashboard: {new.url[:120]}")
             return new
