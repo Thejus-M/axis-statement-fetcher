@@ -184,6 +184,11 @@ def last_saved(last4: str) -> "date | None":
     return date.fromisoformat(row[0][:10]) if row and row[0] else None
 
 
+def mark_full_history(last4: str) -> "str | None":
+    conn = store.conn()
+    return store.ingest.mark_full_history(conn, store.ingest.account_id("AXIS", "checking", last4))
+
+
 def balance_off(last4: str) -> bool:
     """True when the website's balance and the saved rows still disagree (txdb reconcile, "current")."""
     conn = store.conn()

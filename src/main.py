@@ -87,6 +87,11 @@ def run() -> str:
                 if window_rows:
                     first_day = start
             start, end = windows[0]
+            if FULL and first_day:
+                # every window back to the first empty or unpickable one is read and saved
+                first = record.mark_full_history(last4)
+                if first:
+                    print(f"Full history saved from {first}.")
 
             # Only reached when the read is complete and checked. The rows first, then the payments the
             # website shows that the statement does not list yet (pending), then the balance (which works
