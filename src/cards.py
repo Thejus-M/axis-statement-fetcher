@@ -55,7 +55,7 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
     which must never be saved as the card."""
     ctx = page.context
     seen: list = []
-    ctx.on("page", seen.append)
+    ctx.on("page", lambda p: seen.append(p))  # a plain function: Playwright cannot wrap list.append
     # Found by the card number, never by position: the Debit Cards box ("Apply")
     # has the same tile class and comes first, so nth(index) opened the debit side.
     flyout = lambda: page.locator("app-cards-flyout")
