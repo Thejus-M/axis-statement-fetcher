@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Axis credit cards only: log in, open each card, save its pages to output/debug/.
+# Shows the browser by default; AXIS_HEADED=0 hides it.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+cd "$(dirname "$HERE")"
+export AXIS_HEADED="${AXIS_HEADED:-1}"
+PW="$HOME/.local/bin/penniwise"
+if [[ -x "$PW" ]]; then
+  exec "$PW" with-secrets axis .venv/bin/python -m src.cc_only "$@"
+fi
+exec .venv/bin/python -m src.cc_only "$@"

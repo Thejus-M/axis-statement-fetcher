@@ -1,0 +1,77 @@
+"""Credit cards only: .venv/bin/python -m src.cc_only (or bin/axis-cc)
+
+Logs in, then for every credit card in the CARDS menu opens the card and saves
+each tab's page to output/debug/ (card-<last4>-*.html/.png) and its text to
+output/debug/card-<last4>-*.txt. Skips the savings statement, so a run takes
+about a minute after the OTP. Writes nothing to the transactions database and
+does not touch the widget's status file. Used to build the card reader."""
+import sys
+from contextlib import suppress
+from datetime import datetime
+
+from playwright.sync_api import sync_playwright
+
+from . import browser, cards, config, login, popups
+from .guard import install_page_guards
+
+LOGOUT_BUTTON = ".logoutButtonDesktop"
+
+
+def _status(*_a, **_k) -> None:  # keep the widget's status file untouched
+    pass
+
+
+def _save_text(page, last4: str, label: str) -> None:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = config.OUTPUT_DIR / "debug" / f"{stamp}-card-{last4}-{label}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page.locator("body").inner_text(), encoding="utf-8")
+    path.chmod(0o600)
+    print("text saved:", path, flush=True)
+
+
+def run() -> int:
+    with sync_playwright() as p:
+        b = browser.launch(p, _status)
+        context, page = browser.new_page(b)
+        install_page_guards(context, page)
+        logged_in = False
+        try:
+            login.open_login_page(page)
+            login.login(page)
+            logged_in = True
+            popups.dismiss(page)
+            found = cards.list_cards(page)
+            print(f"{len(found)} credit card(s): " + ", ".join(f"****{c['last4']} {c['name']}" for c in found), flush=True)
+            cards.note_new(found)
+            failed = 0
+            for i, c in enumerate(found):
+                card_page = cards.open_card(page, i, c["last4"])
+                if card_page is None:
+                    print(f"****{c['last4']}: card page did not open (flyout saved)", flush=True)
+                    failed += 1
+                    continue
+                try:
+                    card_page.wait_for_timeout(6000)
+                    popups.dismiss(card_page)
+                    _save_text(card_page, c["last4"], "main")
+                    cards._save_tabs(card_page, c["last4"])
+                    _save_text(card_page, c["last4"], "last-tab")
+                finally:
+                    if card_page is not page:
+                        with suppress(Exception):
+                            card_page.close()
+            return 1 if failed else 0
+        finally:
+            if logged_in:
+                with suppress(Exception):
+                    page.locator(LOGOUT_BUTTON).first.click(timeout=5000)
+                    popups.dismiss(page)
+            with suppress(Exception):
+                context.close()
+            with suppress(Exception):
+                b.close()
+
+
+if __name__ == "__main__":
+    sys.exit(run())
