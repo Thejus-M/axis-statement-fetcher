@@ -32,17 +32,39 @@ def open_menu(page: Page) -> None:
     flyout.wait_for(state="visible", timeout=20000)
 
 
-def open_card(page: Page, index: int) -> None:
-    """Opens one card's page from the flyout: the tile row first, then a forced click."""
+def open_card(page: Page, index: int, last4: str) -> Page | None:
+    """Opens one card from the flyout and returns the page that shows it.
+    The card can open in a new tab (Axis asks for pop-ups to be allowed), so a
+    new tab is caught. Returns None when the click opens nothing: the main page
+    then still shows the savings account, which must not be saved as the card."""
     open_menu(page)
-    target = page.locator(CARD_OPEN).nth(index)
-    target.scroll_into_view_if_needed(timeout=5000)
-    try:
-        target.click(timeout=8000)
-    except Exception as exc:
-        log_note("CARDS", f"card {index} normal click failed, forcing: {exc!r}"[:600])
-        popups.dismiss(page)
-        target.click(timeout=8000, force=True)
+    tile = page.locator(CARD_TILE).nth(index)
+    targets = [tile.locator(".p-b-4").first, tile.locator(CARD_OPEN).first, tile]
+    ctx = page.context
+    for target in targets:
+        before_url, before_pages = page.url, len(ctx.pages)
+        with suppress(Exception):
+            target.scroll_into_view_if_needed(timeout=5000)
+            target.click(timeout=8000)
+        for _ in range(20):  # up to 10 s for a new tab or a page change
+            if len(ctx.pages) > before_pages:
+                new = ctx.pages[-1]
+                with suppress(Exception):
+                    new.wait_for_load_state("domcontentloaded", timeout=30000)
+                log_note("CARDS", f"card {index} opened in a new tab: {new.url[:120]}")
+                return new
+            flyout_open = page.locator("app-cards-flyout").first.is_visible()
+            if page.url != before_url or not flyout_open:
+                page.wait_for_timeout(4000)
+                if page.locator("body").inner_text().count(last4) > 0:
+                    log_note("CARDS", f"card {index} opened here: {page.url[:120]}")
+                    return page
+                break
+            page.wait_for_timeout(500)
+        open_menu(page)
+    log_note("CARDS", f"card {index}: no click opened a card page")
+    print("card flyout saved:", dump(page, config.OUTPUT_DIR, f"card-{index}-flyout"), flush=True)
+    return None
 
 
 def parse_cards(tiles: list[str]) -> list[dict]:
@@ -81,7 +103,19 @@ def note_new(cards: list[dict]) -> list[str]:
 
 
 def _save_card_pages(page: Page, index: int, last4: str) -> None:
-    open_card(page, index)
+    card_page = open_card(page, index, last4)
+    if card_page is None:
+        return
+    try:
+        _save_tabs(card_page, last4)
+    finally:
+        if card_page is not page:
+            with suppress(Exception):
+                card_page.close()
+            page.bring_to_front()
+
+
+def _save_tabs(page: Page, last4: str) -> None:
     page.wait_for_timeout(8000)
     popups.dismiss(page)
     print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}"), flush=True)
