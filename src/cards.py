@@ -38,8 +38,11 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
     new tab is caught. Returns None when the click opens nothing: the main page
     then still shows the savings account, which must not be saved as the card."""
     open_menu(page)
-    tile = page.locator(CARD_TILE).nth(index)
-    targets = [tile.locator(".p-b-4").first, tile.locator(CARD_OPEN).first, tile]
+    # Found by the card number, never by position: the Debit Cards box ("Apply")
+    # has the same tile class and comes first, so nth(index) opened the debit side.
+    number = page.locator("app-cards-flyout").get_by_text(re.compile(rf"X{{4}}-{last4}\b")).first
+    row = page.locator(CARD_OPEN).filter(has_text=last4).first
+    targets = [number, row]
     ctx = page.context
     for target in targets:
         before_url, before_pages = page.url, len(ctx.pages)
