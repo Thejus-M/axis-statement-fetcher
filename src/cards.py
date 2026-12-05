@@ -21,9 +21,28 @@ _TAB_RE = re.compile(r"transactions|statement|unbilled|billed", re.I)
 
 
 def open_menu(page: Page) -> None:
+    """Opens the CARDS flyout. The nav item toggles, so it is not clicked when the
+    flyout is already open (a second click closed it and blocked the card click)."""
     popups.dismiss(page)
+    flyout = page.locator("app-cards-flyout").first
+    with suppress(Exception):
+        if flyout.is_visible() and page.locator(CARD_OPEN).first.is_visible():
+            return
     page.locator(CARDS_NAV).click(timeout=15000)
-    page.locator("app-cards-flyout").first.wait_for(state="visible", timeout=20000)
+    flyout.wait_for(state="visible", timeout=20000)
+
+
+def open_card(page: Page, index: int) -> None:
+    """Opens one card's page from the flyout: the tile row first, then a forced click."""
+    open_menu(page)
+    target = page.locator(CARD_OPEN).nth(index)
+    target.scroll_into_view_if_needed(timeout=5000)
+    try:
+        target.click(timeout=8000)
+    except Exception as exc:
+        log_note("CARDS", f"card {index} normal click failed, forcing: {exc!r}"[:600])
+        popups.dismiss(page)
+        target.click(timeout=8000, force=True)
 
 
 def parse_cards(tiles: list[str]) -> list[dict]:
@@ -62,8 +81,7 @@ def note_new(cards: list[dict]) -> list[str]:
 
 
 def _save_card_pages(page: Page, index: int, last4: str) -> None:
-    open_menu(page)
-    page.locator(CARD_OPEN).nth(index).click(timeout=10000)
+    open_card(page, index)
     page.wait_for_timeout(8000)
     popups.dismiss(page)
     print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}"), flush=True)
@@ -119,7 +137,7 @@ def run(page: Page) -> str:
         try:
             _save_card_pages(page, i, c["last4"])
         except Exception as exc:
-            log_note("CARDS", f"****{c['last4']} skipped: {exc!r}"[:200])
+            log_note("CARDS", f"****{c['last4']} skipped: {exc!r}"[:1000])
     snapshot_deposits(page)
     note = f" ({len(cards)} credit card{'s' if len(cards) != 1 else ''}"
     note += f", new: {', '.join('****' + n for n in new)})" if new else ")"
