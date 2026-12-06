@@ -23,6 +23,8 @@ CAPTCHA_INPUT = ".captcha-input input, input.captcha-input"
 # and a Confirm button that enables when they are full; RESEND OTP link.
 OTP_INPUT = "input.designotp"
 OTP_CONFIRM_BUTTON = "button:has-text('Confirm')"
+# The SMS-OTP page (2026-12-06) calls it "Submit"; disabled until the six boxes are full.
+OTP_SUBMIT_BUTTON = "button.submitbtn[id^='otp_CNFOTP']"
 OTP_RESEND = "#resendOTP"
 DASHBOARD_READY = "#navList1"
 ERROR_TEXT = "mat-error:visible, .mat-snack-bar-container:visible, .error-msg:visible, .toast-message:visible"
@@ -263,18 +265,19 @@ def _enter_otp(page: Page) -> None:
         del otp
         # Diagnostics: how many digits each box holds (never the digits themselves).
         print(f"Boxes hold {[len(boxes.nth(i).input_value()) for i in range(digits)]} characters.", flush=True)
-        confirm = page.locator(OTP_CONFIRM_BUTTON).first
+        submit = page.locator(OTP_SUBMIT_BUTTON).first
         try:
-            confirm.wait_for(state="visible", timeout=5000)
+            submit.wait_for(state="visible", timeout=10000)
             page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
-                                   arg=confirm.element_handle(), timeout=5000)
+                                   arg=submit.element_handle(), timeout=10000)
         except PlaywrightTimeoutError:
-            # The Confirm button did not enable: Enter in the last box submits the code.
-            print(f"Confirm button not enabled (visible: {confirm.count() and confirm.is_visible()}); "
+            # Still disabled after 10 s: say why, keep a page dump, and try Enter once.
+            print(f"Submit button not enabled (count: {submit.count()}, visible: {submit.is_visible() if submit.count() else False}); "
                   "pressed Enter in the last box.", flush=True)
+            dump(page, config.OUTPUT_DIR, "otp-submit")
             boxes.nth(digits - 1).press("Enter")
         else:
-            human.click(confirm)
+            human.click(submit)
         record.write_status("otp-checking", "Checking the OTP…")
         result = _otp_result(page)
         if result == "ok":
