@@ -87,7 +87,7 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
     ]
     for name, target in targets:
         if seen:  # a tab from an earlier click came late: use it, do not click again
-            log_note("CARDS", f"****{last4} card tab came late: {seen[-1].url[:120]}")
+            log_note("CARDS", f"****{last4} card tab came late: {masked(seen[-1].url)}")
             return _wait_new_tab(page, seen, 0, 5)
         with suppress(Exception):
             open_menu(page)
@@ -101,7 +101,7 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
             continue
         new = _wait_new_tab(page, seen, before)
         if new is not None:
-            log_note("CARDS", f"****{last4} opened in a new tab by the {name} click: {new.url[:120]}")
+            log_note("CARDS", f"****{last4} opened in a new tab by the {name} click: {masked(new.url)}")
             return new
         log_note("CARDS", f"****{last4} {name} click opened no tab")
     # Fallback: the dashboard's CREDIT CARDS tab, then the card listed there.
@@ -115,11 +115,44 @@ def open_card(page: Page, index: int, last4: str) -> Page | None:
         page.get_by_text(re.compile(last4)).first.click(timeout=10000)
         new = _wait_new_tab(page, seen, before)
         if new is not None:
-            log_note("CARDS", f"****{last4} opened in a new tab from the dashboard: {new.url[:120]}")
+            log_note("CARDS", f"****{last4} opened in a new tab from the dashboard: {masked(new.url)}")
             return new
     log_note("CARDS", f"****{last4}: no click opened the card tab")
     print("card page saved:", dump(page, config.OUTPUT_DIR, f"card-{last4}-not-opened"), flush=True)
     return None
+
+
+_OLIVE = re.compile(r"https://olive\.axis\.bank\.in/.*")
+
+
+def masked(url: str) -> str:
+    """A URL for the log: the query string (it holds the one-time ssoId) is removed."""
+    return re.sub(r"[?#].*$", "", url or "")[:120]
+
+
+def card_link(page: Page, index: int, last4: str) -> str | None:
+    """The card's one-time link, for the default browser. Our own browser never
+    loads it: the request is captured and aborted, so the single-use link is
+    not spent here. Caller must be inside card_tab_allowed(). Returns None when
+    no link was seen. The link is never logged."""
+    context = page.context
+    captured: list[str] = []
+
+    def stop(route):
+        captured.append(route.request.url)
+        route.abort()
+
+    context.route(_OLIVE, stop)
+    try:
+        tab = open_card(page, index, last4)
+        if tab is not None and tab is not page:
+            with suppress(Exception):
+                tab.close()
+            with suppress(Exception):
+                page.bring_to_front()
+    finally:
+        context.unroute(_OLIVE, stop)
+    return captured[-1] if captured else None
 
 
 def parse_cards(tiles: list[str]) -> list[dict]:

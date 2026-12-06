@@ -5,6 +5,8 @@ each tab's page to output/debug/ (card-<last4>-*.html/.png) and its text to
 output/debug/card-<last4>-*.txt. Skips the savings statement, so a run takes
 about a minute after the OTP. Writes nothing to the transactions database and
 does not touch the widget's status file. Used to build the card reader."""
+import os
+import subprocess
 import sys
 from contextlib import suppress
 from datetime import datetime
@@ -12,7 +14,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 
 from . import browser, cards, config, login, popups
-from .guard import RunLog, card_tab_allowed, install_page_guards
+from .guard import RunLog, card_tab_allowed, install_page_guards, read_line
 
 LOGOUT_BUTTON = ".logoutButtonDesktop"
 
@@ -46,6 +48,21 @@ def run() -> int:
             found = cards.list_cards(page)
             print(f"{len(found)} credit card(s): " + ", ".join(f"****{c['last4']} {c['name']}" for c in found), flush=True)
             cards.note_new(found)
+            if os.environ.get("AXIS_CARD_BROWSER", "zen") == "zen":
+                # The card opens in the default browser (Zen), which Axis accepts when a person logs in.
+                # Our browser only takes the card's link; it does not read the card in this mode.
+                for i, c in enumerate(found):
+                    with card_tab_allowed():
+                        link = cards.card_link(page, i, c["last4"])
+                    if link is None:
+                        print(f"****{c['last4']}: no card link seen; nothing opened.", flush=True)
+                        continue
+                    subprocess.Popen(["xdg-open", link], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    print(f"****{c['last4']} is open in your default browser. Look at it, "
+                          "then press Enter here to log out.", flush=True)
+                    read_line("Press Enter to log out: ", hidden=False, timeout=600)
+                return 0
             failed = 0
             for i, c in enumerate(found):
                 # The card's own tab must stay open while it is read (the page guard closes other new tabs).

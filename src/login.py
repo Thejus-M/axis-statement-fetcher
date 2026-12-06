@@ -265,9 +265,11 @@ def _enter_otp(page: Page) -> None:
             page.wait_for_function("el => !el.disabled && !el.classList.contains('mat-button-disabled')",
                                    arg=confirm.element_handle(), timeout=5000)
         except PlaywrightTimeoutError:
-            message = "The code boxes didn't take the digits. Enter the OTP again."
-            continue
-        human.click(confirm)
+            # The Confirm button did not enable: Enter in the last box submits the code.
+            print("Confirm button not enabled; pressed Enter in the last box.", flush=True)
+            boxes.nth(digits - 1).press("Enter")
+        else:
+            human.click(confirm)
         record.write_status("otp-checking", "Checking the OTP…")
         result = _otp_result(page)
         if result == "ok":
