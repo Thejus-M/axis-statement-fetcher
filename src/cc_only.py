@@ -12,7 +12,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 
 from . import browser, cards, config, login, popups
-from .guard import card_tab_allowed, install_page_guards
+from .guard import RunLog, card_tab_allowed, install_page_guards
 
 LOGOUT_BUTTON = ".logoutButtonDesktop"
 
@@ -31,6 +31,8 @@ def _save_text(page, last4: str, label: str) -> None:
 
 
 def run() -> int:
+    # Without a run log the card tab's diagnostic lines (cards._watch) go nowhere.
+    runlog = RunLog.start("AXIS-CC", config.OUTPUT_DIR)
     with sync_playwright() as p:
         b = browser.launch(p, _status)
         context, page = browser.new_page(b)
@@ -73,6 +75,7 @@ def run() -> int:
                 context.close()
             with suppress(Exception):
                 b.close()
+            runlog.finish("done", "axis-cc run ended", 0)
 
 
 if __name__ == "__main__":
