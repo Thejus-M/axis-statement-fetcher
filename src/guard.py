@@ -7,6 +7,7 @@ The same file is used by the Axis, SBI and HDFC fetchers; only the popup
 rules and messages passed in differ."""
 import fcntl
 import getpass
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -344,9 +345,25 @@ def handle_popups(page: Page, dialog_selector: str, stop_rules=(), keepalive_re:
     return notes
 
 
+# True while a credit card's own tab is open (Axis opens each card in a new tab).
+# Other extra tabs are still closed then.
+_card_tab_allowed = [False]
+
+
+@contextmanager
+def card_tab_allowed():
+    """Lets the card site's new tab stay open inside this block (see cards.py)."""
+    _card_tab_allowed[0] = True
+    try:
+        yield
+    finally:
+        _card_tab_allowed[0] = False
+
+
 def install_page_guards(context, page: Page) -> None:
     """Native alert/confirm dialogs are dismissed (so they never block a
-    step) and extra tabs from ads or links are closed."""
+    step) and extra tabs from ads or links are closed, except a card's
+    own tab inside card_tab_allowed()."""
     def on_dialog(dialog):
         print(f"browser dialog dismissed: {mask_digits(dialog.message[:80])}", flush=True)
         with suppress(PlaywrightError):
@@ -354,7 +371,7 @@ def install_page_guards(context, page: Page) -> None:
     page.on("dialog", on_dialog)
     page.on("framenavigated", lambda f: log_note("NAV", _page_url(f.url)) if f == page.main_frame else None)
     page.on("requestfailed", lambda r: log_note("NETERR", f"{r.method} {_page_url(r.url)} {r.failure}") if r.resource_type in ("document", "xhr", "fetch") else None)
-    context.on("page", lambda p: p.close() if p != page else None)
+    context.on("page", lambda p: p.close() if p != page and not _card_tab_allowed[0] else None)
     page.set_default_timeout(20000)
     page.set_default_navigation_timeout(60000)
 

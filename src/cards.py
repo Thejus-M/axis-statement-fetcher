@@ -9,7 +9,7 @@ from datetime import date
 from playwright.sync_api import Page
 
 from . import config, popups
-from .guard import atomic_write_json, dump, log_note, read_json_list
+from .guard import atomic_write_json, card_tab_allowed, dump, log_note, read_json_list
 
 CARDS_NAV = "#navList5"
 DEPOSITS_NAV = "#navList2"  # FDRD: fixed and recurring deposits
@@ -139,16 +139,18 @@ def note_new(cards: list[dict]) -> list[str]:
 
 
 def _save_card_pages(page: Page, index: int, last4: str) -> None:
-    card_page = open_card(page, index, last4)
-    if card_page is None:
-        return
-    try:
-        _save_tabs(card_page, last4)
-    finally:
-        if card_page is not page:
-            with suppress(Exception):
-                card_page.close()
-            page.bring_to_front()
+    # The card tab must stay open while it is read: the page guard closes other new tabs.
+    with card_tab_allowed():
+        card_page = open_card(page, index, last4)
+        if card_page is None:
+            return
+        try:
+            _save_tabs(card_page, last4)
+        finally:
+            if card_page is not page:
+                with suppress(Exception):
+                    card_page.close()
+                page.bring_to_front()
 
 
 def _save_text(page: Page, name: str) -> None:
