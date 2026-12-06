@@ -32,16 +32,35 @@ def open_menu(page: Page) -> None:
     flyout.wait_for(state="visible", timeout=20000)
 
 
+def _watch(tab: Page) -> None:
+    """Logs what the card site does in its tab. Only listens: no clicks, no reloads.
+    The one-time ssoId in the link is masked in every log line."""
+    def short(url: str) -> str:
+        return re.sub(r"ssoId=[^&]+", "ssoId=***", url)[:160]
+    tab.on("response", lambda r: log_note("CARDRESP", f"{r.status} {r.request.method} {short(r.url)}")
+           if "axis" in r.url else None)
+    tab.on("console", lambda m: log_note("CARDCON", f"{m.type}: {m.text[:200]}")
+           if m.type in ("error", "warning") else None)
+    tab.on("pageerror", lambda e: log_note("CARDERR", str(e)[:300]))
+    tab.on("framenavigated", lambda f: log_note("CARDNAV", short(f.url)) if f == tab.main_frame else None)
+    log_note("CARDTAB", f"url at once: {short(tab.url)}")
+    with suppress(Exception):
+        info = tab.evaluate("() => ({opener: !!window.opener, webdriver: navigator.webdriver, ua: navigator.userAgent})")
+        log_note("CARDTAB", f"opener={info['opener']} webdriver={info['webdriver']} ua={info['ua'][:60]}")
+
+
 def _wait_new_tab(page: Page, seen: list, before: int, seconds: int = 90) -> Page | None:
     """The card site opens in a new tab, often well over 25 s after the click.
     `seen` is filled by a context "page" listener, so a late tab is never missed."""
     for _ in range(seconds * 2):
         if len(seen) > before:
             new = seen[-1]
+            _watch(new)
             with suppress(Exception):
                 new.wait_for_load_state("domcontentloaded", timeout=60000)
             with suppress(Exception):
                 new.wait_for_load_state("networkidle", timeout=30000)
+            log_note("CARDTAB", f"url after load: {re.sub(r'ssoId=[^&]+', 'ssoId=***', new.url)[:160]}")
             return new
         page.wait_for_timeout(500)
     return None
