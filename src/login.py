@@ -197,15 +197,27 @@ def _after_login(page: Page) -> None:
         popups.dismiss(page)
 
 
+def _shown(page: Page, selector: str) -> bool:
+    loc = page.locator(selector)
+    return loc.count() > 0 and loc.first.is_visible()
+
+
 def _otp_result(page: Page) -> str:
     """"ok" once the dashboard shows; "wrong" if the code was refused;
-    "expired"; "kicked" if Axis sent us back to the login form."""
-    deadline = time.monotonic() + 30
+    "expired"; "kicked" if Axis sent us back to the login form.
+    The login form sits under the OTP dialog while Axis checks the code, so
+    it counts as "kicked" only once the OTP boxes are gone for 3 s."""
+    deadline = time.monotonic() + 45
+    gone_since = None
     while time.monotonic() < deadline:
-        if page.locator(DASHBOARD_READY).count() and page.locator(DASHBOARD_READY).first.is_visible():
+        if _shown(page, DASHBOARD_READY):
             return "ok"
-        if page.locator(CUSTOMER_ID_INPUT).count() and page.locator(CUSTOMER_ID_INPUT).first.is_visible():
-            return "kicked"
+        if _shown(page, CUSTOMER_ID_INPUT) and not _shown(page, OTP_INPUT):
+            gone_since = gone_since or time.monotonic()
+            if time.monotonic() - gone_since >= 3:
+                return "kicked"
+        else:
+            gone_since = None
         if answer_security_questions(page):
             continue
         text = _error_text(page)
