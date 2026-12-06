@@ -13,7 +13,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config, human, popups, record
-from .guard import ActionNeeded, FetchError, drain_stdin, fail, first_line, read_line
+from .guard import ActionNeeded, FetchError, drain_stdin, fail, first_line, read_clipboard, read_otp
 
 CUSTOMER_ID_INPUT = "#custid"
 PASSWORD_INPUT = "#pass"
@@ -30,6 +30,8 @@ ERROR_TEXT = "mat-error:visible, .mat-snack-bar-container:visible, .error-msg:vi
 MAX_WRONG_OTPS = 3
 MAX_RESENDS = 2
 OTP_WAIT_S = 300
+# What the clipboard holds before Axis sends the OTP: a code there now is not this login's.
+_clip_before_otp = ""
 
 
 def open_login_page(page: Page) -> None:
@@ -83,6 +85,8 @@ def login(page: Page) -> None:
     if page.locator(CAPTCHA_INPUT).count() and page.locator(CAPTCHA_INPUT).first.is_visible():
         raise ActionNeeded("Axis is asking for a CAPTCHA. Log in once on the Axis website, then fetch again.")
     human.pause(0.6, 1.6, page)
+    global _clip_before_otp
+    _clip_before_otp = re.sub(r"\s", "", read_clipboard())
     human.click(page.locator(LOGIN_BUTTON))
 
     outcome = _wait_any(page, {
@@ -227,14 +231,21 @@ def _enter_otp(page: Page) -> None:
     boxes = page.locator(OTP_INPUT)
     digits = boxes.count()
     wrong = resends = 0
-    message = "Enter the Login OTP from your Axis Mobile App."
+    message = "Enter the Login OTP sent to your mobile."
+    auto_note = " It fills in by itself when the SMS arrives."
+    baseline = _clip_before_otp
     while True:
-        record.write_status("otp-needed", message, digits=digits)
+        record.write_status("otp-needed", message + auto_note, digits=digits, auto=True)
         print(message, flush=True)
         drain_stdin()
-        otp = read_line("Login OTP (or 'resend'): ", hidden=True, timeout=OTP_WAIT_S)
+        otp, source = read_otp("Login OTP (or 'resend'): ", digits, OTP_WAIT_S, baseline)
         if otp is None:
-            raise FetchError("No OTP was entered within 5 minutes.")
+            raise FetchError(f"No OTP came within {OTP_WAIT_S // 60} minutes.")
+        if source == "clipboard":
+            print("OTP taken from the clipboard (sms-otp-clip).", flush=True)
+            record.write_status("otp-filled", "OTP filled in from the SMS.")
+        # A code that fails must not be picked up again from the clipboard.
+        baseline = otp if source == "clipboard" else (re.sub(r"\s", "", read_clipboard()) or baseline)
         if otp.lower() in ("r", "resend"):
             if resends < MAX_RESENDS and _resend(page):
                 resends += 1

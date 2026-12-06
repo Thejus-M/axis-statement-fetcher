@@ -202,9 +202,11 @@ def write_balance(last4: str, balance: float | None) -> None:
     store.ingest.set_balance(conn, store.ingest.ensure_account(conn, "AXIS", "checking", last4), balance)
 
 
-def write_status(stage: str, message: str = "", digits: int | None = None) -> None:
+def write_status(stage: str, message: str = "", digits: int | None = None, auto: bool = False) -> None:
     status = {"stage": stage, "message": message, "qr": "", "card": "", "step": "",
               "updated": datetime.now().isoformat(timespec="milliseconds")}
     if digits is not None:
         status["digits"] = digits  # how many OTP boxes the widget should show
+    if auto:
+        status["auto"] = True  # the code comes from the SMS (clipboard); the widget waits before showing boxes
     atomic_write_json(config.OUTPUT_DIR / STATUS_FILE, status, mode=0o644)
