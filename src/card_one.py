@@ -30,6 +30,8 @@ def run() -> int:
             login.open_login_page(page)
             login.login(page)
             popups.dismiss(page)
+            # The dashboard's side menu (CARDS) needs a wide page; without it the click cannot be made.
+            page.set_viewport_size({"width": 1366, "height": 900})
             found = cards.list_cards(page)
             cards.note_new(found)
             print(f"{len(found)} credit card(s): " + ", ".join(f"****{c['last4']}" for c in found), flush=True)
