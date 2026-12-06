@@ -1,7 +1,7 @@
 """The card opens in plain Chrome, with our profile and as its own window."""
 import unittest
 
-from src import card_handoff
+from src import browser, card_handoff
 from src.card_handoff import plain_chrome_command
 
 
@@ -23,9 +23,11 @@ from pathlib import Path
 from unittest import mock
 
 
+from src import card_handoff  # noqa: E402
+
+
 class CookieCopyTest(unittest.TestCase):
     def test_login_cookies_are_copied_to_card_profile(self):
-        from src import card_handoff
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "login"; dst = Path(tmp) / "card"
             (src / "Default").mkdir(parents=True)
@@ -37,7 +39,6 @@ class CookieCopyTest(unittest.TestCase):
             self.assertTrue((dst / "Local State").exists())
 
     def test_missing_cookies_return_false(self):
-        from src import card_handoff
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(browser, "PROFILE_DIR", Path(tmp) / "none"), mock.patch.object(card_handoff, "CARD_PROFILE", Path(tmp) / "card"):
                 self.assertFalse(card_handoff.copy_login_cookies())
