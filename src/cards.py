@@ -139,11 +139,12 @@ def card_link(page: Page, index: int, last4: str) -> str | None:
     context = page.context
     captured: list[str] = []
 
-    def stop(route):  # fallback: a link that opens a tab is captured and not loaded here
-        captured.append(route.request.url)
+    def stop(route):  # the card site is never loaded in this window: every request is aborted
+        if not captured:
+            captured.append(route.request.url)  # the first link is the one kept
         route.abort()
 
-    context.route(_OLIVE, stop)
+    context.route(_OLIVE, stop)  # stays on for the rest of the run (no unroute): a later navigation is aborted too
     try:
         open_menu(page)
         page.evaluate("() => { window.__axisOpened = []; window.open = (u) => { window.__axisOpened.push(String(u)); return null; }; }")
@@ -159,9 +160,7 @@ def card_link(page: Page, index: int, last4: str) -> str | None:
             page.wait_for_timeout(500)
     except Exception as exc:
         log_note("CARDS", f"****{last4} link not read: {exc!r}"[:200])
-    finally:
-        context.unroute(_OLIVE, stop)
-    return captured[-1] if captured else None
+    return captured[0] if captured else None
 
 
 def parse_cards(tiles: list[str]) -> list[dict]:
