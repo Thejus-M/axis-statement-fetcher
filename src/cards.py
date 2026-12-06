@@ -131,25 +131,34 @@ def masked(url: str) -> str:
 
 
 def card_link(page: Page, index: int, last4: str) -> str | None:
-    """The card's one-time link, for the default browser. Our own browser never
-    loads it: the request is captured and aborted, so the single-use link is
-    not spent here. Caller must be inside card_tab_allowed(). Returns None when
-    no link was seen. The link is never logged."""
+    """The card's one-time link, for the default browser. No card tab is opened
+    here: the page's window.open call is recorded instead, so the card is never
+    loaded (and never closed mid-load) in the automated window. The one-time
+    link is then opened once, in plain Chrome. Returns None when no link was
+    seen. The link is never logged."""
     context = page.context
     captured: list[str] = []
 
-    def stop(route):
+    def stop(route):  # fallback: a link that opens a tab is captured and not loaded here
         captured.append(route.request.url)
         route.abort()
 
     context.route(_OLIVE, stop)
     try:
-        tab = open_card(page, index, last4)
-        if tab is not None and tab is not page:
-            with suppress(Exception):
-                tab.close()
-            with suppress(Exception):
-                page.bring_to_front()
+        open_menu(page)
+        page.evaluate("() => { window.__axisOpened = []; window.open = (u) => { window.__axisOpened.push(String(u)); return null; }; }")
+        flyout = page.locator("app-cards-flyout")
+        target = flyout.get_by_text(re.compile(rf"X{{4}}-{last4}\b")).first
+        target.scroll_into_view_if_needed(timeout=5000)
+        target.click(timeout=8000)
+        for _ in range(40):  # up to 20 s for the page's call
+            opened = page.evaluate("() => window.__axisOpened || []")
+            if opened:
+                captured.append(str(opened[-1]))
+                break
+            page.wait_for_timeout(500)
+    except Exception as exc:
+        log_note("CARDS", f"****{last4} link not read: {exc!r}"[:200])
     finally:
         context.unroute(_OLIVE, stop)
     return captured[-1] if captured else None

@@ -31,14 +31,56 @@ def plain_chrome_command(link: str) -> list[str]:
             "--no-default-browser-check", "--new-window", link]
 
 
+def profile_busy() -> bool:
+    """True while any Chrome process still uses our profile folder."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if str(browser.PROFILE_DIR) in cmd and "chrome" in cmd:
+            return True
+    return False
+
+
+def wait_profile_free(seconds: int = 30) -> bool:
+    """Waits until the automated Chrome has really exited. A window opened while it
+    shuts down is closed with it."""
+    for _ in range(seconds * 2):
+        if not profile_busy():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def window_geometry(last4: str) -> str | None:
+    """"x,y WxH" of the Chrome window showing the card (hyprctl), or None."""
+    try:
+        out = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=10).stdout
+        import json
+        for c in json.loads(out or "[]"):
+            if "olive" in c.get("title", "") or "axis" in c.get("title", "").lower():
+                x, y = c["at"]
+                w, h = c["size"]
+                return f"{x},{y} {w}x{h}"
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError):
+        pass
+    return None
+
+
 def capture(last4: str) -> tuple[str, str]:
-    """Screenshot of the whole screen and its text (tesseract). Returns the two paths."""
+    """Screenshot of the card window (or the whole screen) and its text (tesseract)."""
     folder = config.OUTPUT_DIR / "debug"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = folder / f"{stamp}-plain-card-{last4}"
     png = f"{base}.png"
-    subprocess.run(["grim", png], check=True, timeout=30)
+    geo = window_geometry(last4)
+    grim = ["grim", "-g", geo, png] if geo else ["grim", png]
+    subprocess.run(grim, check=True, timeout=30)
     os.chmod(png, 0o600)
     subprocess.run(["tesseract", png, str(base)], stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=120)
@@ -75,6 +117,9 @@ def run() -> int:
             finally:
                 # Playwright closes here: from now on nothing is attached to the browser.
                 context.close()
+        if not wait_profile_free():
+            print("The automated Chrome did not close; not opening the card.", flush=True)
+            return 1
         print(f"****{last4}: opening the card in plain Chrome (no automation attached).", flush=True)
         subprocess.Popen(plain_chrome_command(link), stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
