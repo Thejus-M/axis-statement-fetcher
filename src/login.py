@@ -13,7 +13,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config, human, popups, record
-from .guard import ActionNeeded, FetchError, drain_stdin, fail, first_line, read_clipboard, read_otp
+from .guard import ActionNeeded, FetchError, drain_stdin, dump, fail, first_line, read_clipboard, read_otp
 
 CUSTOMER_ID_INPUT = "#custid"
 PASSWORD_INPUT = "#pass"
@@ -234,6 +234,7 @@ def _enter_otp(page: Page) -> None:
     message = "Enter the Login OTP sent to your mobile."
     auto_note = " It fills in by itself when the SMS arrives."
     baseline = _clip_before_otp
+    print("OTP page saved:", dump(page, config.OUTPUT_DIR, "otp-page"), flush=True)  # before any digit is typed
     while True:
         record.write_status("otp-needed", message + auto_note, digits=digits, auto=True)
         print(message, flush=True)
@@ -256,9 +257,12 @@ def _enter_otp(page: Page) -> None:
         if not otp.isdigit() or len(otp) != digits:
             message = f"Enter the {digits}-digit OTP. The last entry was empty or not {digits} digits."
             continue
+        print(f"OTP received from the {source}; typing it in {digits} boxes.", flush=True)
         for i, digit in enumerate(otp):
             human.type_text(boxes.nth(i), digit)
         del otp
+        # Diagnostics: how many digits each box holds (never the digits themselves).
+        print(f"Boxes hold {[len(boxes.nth(i).input_value()) for i in range(digits)]} characters.", flush=True)
         confirm = page.locator(OTP_CONFIRM_BUTTON).first
         try:
             confirm.wait_for(state="visible", timeout=5000)
@@ -266,7 +270,8 @@ def _enter_otp(page: Page) -> None:
                                    arg=confirm.element_handle(), timeout=5000)
         except PlaywrightTimeoutError:
             # The Confirm button did not enable: Enter in the last box submits the code.
-            print("Confirm button not enabled; pressed Enter in the last box.", flush=True)
+            print(f"Confirm button not enabled (visible: {confirm.count() and confirm.is_visible()}); "
+                  "pressed Enter in the last box.", flush=True)
             boxes.nth(digits - 1).press("Enter")
         else:
             human.click(confirm)
@@ -275,6 +280,7 @@ def _enter_otp(page: Page) -> None:
         if result == "ok":
             return
         if result == "kicked":
+            print(f"Back on the login page: {page.title()!r} at {page.url.split('?')[0]}", flush=True)
             fail(page, config.OUTPUT_DIR, "after-otp", "Axis returned to the login page after the OTP. Fetch again")
         for i in range(digits):
             boxes.nth(i).fill("")
