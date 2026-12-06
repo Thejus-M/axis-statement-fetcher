@@ -62,3 +62,11 @@ class BrowserModeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SandboxTest(unittest.TestCase):
+    def test_chrome_runs_with_sandbox_and_no_banner_flag(self):
+        pw = FakePlaywright()
+        browser.open_chrome(pw)
+        self.assertTrue(pw.chromium.kwargs["chromium_sandbox"])
+        self.assertNotIn("--no-sandbox", pw.chromium.kwargs["args"])

@@ -77,3 +77,9 @@ class OtpResultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PopupRuleTest(unittest.TestCase):
+    def test_otp_input_is_never_a_popup(self):
+        from src import popups
+        self.assertIn("input.designotp", popups.NOT_POPUPS)

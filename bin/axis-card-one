@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Variant 1 (or AXIS_ENGINE=patchright for variant 2): the card in the same Chrome window. Nothing is closed.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+cd "$(dirname "$HERE")"
+PW="$HOME/.local/bin/penniwise"
+exec "$PW" with-secrets axis .venv/bin/python -m src.card_one "$@"

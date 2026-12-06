@@ -78,7 +78,32 @@ def _error_text(page: Page) -> str:
     return " ".join(" ".join(errors.nth(i).inner_text().split()) for i in range(errors.count()))
 
 
-def login(page: Page) -> None:
+LOGIN_TO_SELECT = "mat-select[formcontrolname='menuKey']"
+
+
+def choose_login_to(page: Page, option: str) -> None:
+    """The login page's "Login directly to" box: pick an option (e.g. "Credit Cards")
+    before Login, so the login goes straight to that part of the site."""
+    select = page.locator(LOGIN_TO_SELECT).first
+    if not select.count():
+        raise FetchError("The login page has no 'Login directly to' box.")
+    select.click(timeout=8000)
+    page.locator("mat-option").filter(has_text=option).first.click(timeout=8000)
+    print(f"Login directly to: {option}", flush=True)
+
+
+def _otp_dialog_open(page: Page) -> bool:
+    """True while the Axis OTP dialog is on screen (its text or its boxes)."""
+    dialog = page.locator("mat-dialog-container, .cdk-overlay-container [role=dialog]")
+    try:
+        if page.locator(OTP_INPUT).count() and page.locator(OTP_INPUT).first.is_visible():
+            return True
+        return dialog.count() > 0 and bool(re.search(r"Enter OTP|OTP Sent", dialog.first.inner_text(), re.I))
+    except Exception:
+        return False
+
+
+def login(page: Page, login_to: str | None = None) -> None:
     popups.dismiss(page)
     human.pause(1.5, 3.5, page)          # a person reads the page first
     human.type_text(page.locator(CUSTOMER_ID_INPUT), config.AXIS_USERNAME)
@@ -87,6 +112,8 @@ def login(page: Page) -> None:
     if page.locator(CAPTCHA_INPUT).count() and page.locator(CAPTCHA_INPUT).first.is_visible():
         raise ActionNeeded("Axis is asking for a CAPTCHA. Log in once on the Axis website, then fetch again.")
     human.pause(0.6, 1.6, page)
+    if login_to:
+        choose_login_to(page, login_to)
     global _clip_before_otp
     _clip_before_otp = re.sub(r"\s", "", read_clipboard())
     human.click(page.locator(LOGIN_BUTTON))
@@ -98,7 +125,12 @@ def login(page: Page) -> None:
         "popup": page.locator(popups.DIALOGS),
     }, timeout_s=30)
     if outcome in ("error", "popup"):
-        popups.dismiss(page)  # raises for locked / wrong password / maintenance
+        if _otp_dialog_open(page):
+            # The OTP dialog, not a popup: wait for its boxes instead of closing it.
+            outcome = _wait_any(page, {"otp": page.locator(OTP_INPUT)}, 20)
+        else:
+            popups.dismiss(page)  # raises for locked / wrong password / maintenance
+    if outcome in ("error", "popup"):
         text = _error_text(page)
         if re.search(r"invalid|incorrect|wrong", text, re.I):
             raise ActionNeeded("Axis rejected the customer ID or password in .env. "
