@@ -26,9 +26,9 @@ CHROME = "google-chrome-stable"
 
 def plain_chrome_command(link: str) -> list[str]:
     """The command that opens the link in plain Chrome with our profile folder."""
-    # --app: its own window with the page in front (a plain tab stayed behind another tab).
+    # A normal window (the app window has no history and the site reads the Back button).
     return [CHROME, f"--user-data-dir={browser.PROFILE_DIR}", "--no-first-run",
-            "--no-default-browser-check", f"--app={link}"]
+            "--no-default-browser-check", "--new-window", link]
 
 
 def capture(last4: str) -> tuple[str, str]:

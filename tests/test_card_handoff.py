@@ -10,7 +10,7 @@ class PlainChromeTest(unittest.TestCase):
         cmd = plain_chrome_command("https://olive.axis.bank.in/?ssoId=x")
         self.assertEqual(cmd[0], "google-chrome-stable")
         self.assertIn(f"--user-data-dir={browser.PROFILE_DIR}", cmd)
-        self.assertIn("--app=https://olive.axis.bank.in/?ssoId=x", cmd)
+        self.assertIn("https://olive.axis.bank.in/?ssoId=x", cmd)
         self.assertNotIn("--remote-debugging-port", " ".join(cmd))
 
 
