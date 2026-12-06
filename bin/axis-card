@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Credit card in plain Google Chrome (no automation attached): log in, open the card, screenshot + text.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+cd "$(dirname "$HERE")"
+export AXIS_HEADED="${AXIS_HEADED:-1}"
+PW="$HOME/.local/bin/penniwise"
+if [[ -x "$PW" ]]; then
+  exec "$PW" with-secrets axis .venv/bin/python -m src.card_handoff "$@"
+fi
+exec .venv/bin/python -m src.card_handoff "$@"
