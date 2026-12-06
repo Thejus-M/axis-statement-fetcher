@@ -210,7 +210,7 @@ def _otp_result(page: Page) -> str:
     deadline = time.monotonic() + 45
     gone_since = None
     while time.monotonic() < deadline:
-        if _shown(page, DASHBOARD_READY):
+        if _shown(page, DASHBOARD_READY) or "Dashboard" in page.title():
             return "ok"
         if _shown(page, CUSTOMER_ID_INPUT) and not _shown(page, OTP_INPUT):
             gone_since = gone_since or time.monotonic()

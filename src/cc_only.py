@@ -36,8 +36,12 @@ def run() -> int:
     # Without a run log the card tab's diagnostic lines (cards._watch) go nowhere.
     runlog = RunLog.start("AXIS-CC", config.OUTPUT_DIR)
     with sync_playwright() as p:
-        b = browser.launch(p, _status)
-        context, page = browser.new_page(b)
+        b = None
+        if browser.mode() == "chrome":
+            context, page = browser.open_chrome(p)
+        else:
+            b = browser.launch(p, _status)
+            context, page = browser.new_page(b)
         install_page_guards(context, page)
         logged_in = False
         try:
@@ -48,7 +52,7 @@ def run() -> int:
             found = cards.list_cards(page)
             print(f"{len(found)} credit card(s): " + ", ".join(f"****{c['last4']} {c['name']}" for c in found), flush=True)
             cards.note_new(found)
-            if os.environ.get("AXIS_CARD_BROWSER", "zen") == "zen":
+            if os.environ.get("AXIS_CARD_BROWSER", "tab") == "zen":
                 # The card opens in the default browser (Zen), which Axis accepts when a person logs in.
                 # Our browser only takes the card's link; it does not read the card in this mode.
                 for i, c in enumerate(found):
@@ -78,6 +82,10 @@ def run() -> int:
                         _save_text(card_page, c["last4"], "main")
                         cards._save_tabs(card_page, c["last4"])
                         _save_text(card_page, c["last4"], "last-tab")
+                        # The card tab stays open until you press Enter: you can look at it in the window.
+                        print(f"****{c['last4']} card tab is open. Look at it, then press Enter here to log out.",
+                              flush=True)
+                        read_line("Press Enter to log out: ", hidden=False, timeout=600)
                     finally:
                         if card_page is not page:
                             with suppress(Exception):
@@ -90,8 +98,9 @@ def run() -> int:
                     popups.dismiss(page)
             with suppress(Exception):
                 context.close()
-            with suppress(Exception):
-                b.close()
+            if b is not None:
+                with suppress(Exception):
+                    b.close()
             runlog.finish("done", "axis-cc run ended", 0)
 
 

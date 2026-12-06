@@ -6,6 +6,7 @@ import os
 
 from playwright.sync_api import Browser, Playwright
 
+from . import config
 from .guard import launch_with_install
 
 # Same desktop user-agent as the HDFC fetcher: sites refuse Playwright's
@@ -35,3 +36,31 @@ def new_page(browser: Browser):
         device_scale_factor=3,
     )
     return context, context.new_page()
+
+
+# The real Google Chrome, with its own profile folder kept between runs (not the
+# user's everyday Chrome profile: that one holds the Google account). Axis sees a
+# normal Chrome: no spoofed user agent, no automation switch.
+PROFILE_DIR = config.OUTPUT_DIR / "chrome-profile"
+
+
+def mode() -> str:
+    """"chrome" (default: real Google Chrome) or "chromium" (Playwright's own, headless)."""
+    return os.environ.get("AXIS_BROWSER", "chrome")
+
+
+def open_chrome(playwright: Playwright):
+    """(context, page) in real Google Chrome, shown on screen. The profile folder
+    keeps Axis's cookies between runs. Closing the context ends the browser."""
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(PROFILE_DIR, 0o700)
+    context = playwright.chromium.launch_persistent_context(
+        user_data_dir=str(PROFILE_DIR),
+        channel="chrome",
+        headless=False,
+        viewport={"width": 1366, "height": 900},
+        ignore_default_args=["--enable-automation"],
+        args=["--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled"],
+    )
+    page = context.pages[0] if context.pages else context.new_page()
+    return context, page
