@@ -12,7 +12,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 
 from . import browser, cards, config, login, popups
-from .guard import install_page_guards
+from .guard import card_tab_allowed, install_page_guards
 
 LOGOUT_BUTTON = ".logoutButtonDesktop"
 
@@ -46,21 +46,23 @@ def run() -> int:
             cards.note_new(found)
             failed = 0
             for i, c in enumerate(found):
-                card_page = cards.open_card(page, i, c["last4"])
-                if card_page is None:
-                    print(f"****{c['last4']}: card page did not open (flyout saved)", flush=True)
-                    failed += 1
-                    continue
-                try:
-                    card_page.wait_for_timeout(6000)
-                    popups.dismiss(card_page)
-                    _save_text(card_page, c["last4"], "main")
-                    cards._save_tabs(card_page, c["last4"])
-                    _save_text(card_page, c["last4"], "last-tab")
-                finally:
-                    if card_page is not page:
-                        with suppress(Exception):
-                            card_page.close()
+                # The card's own tab must stay open while it is read (the page guard closes other new tabs).
+                with card_tab_allowed():
+                    card_page = cards.open_card(page, i, c["last4"])
+                    if card_page is None:
+                        print(f"****{c['last4']}: card page did not open (flyout saved)", flush=True)
+                        failed += 1
+                        continue
+                    try:
+                        card_page.wait_for_timeout(6000)
+                        popups.dismiss(card_page)
+                        _save_text(card_page, c["last4"], "main")
+                        cards._save_tabs(card_page, c["last4"])
+                        _save_text(card_page, c["last4"], "last-tab")
+                    finally:
+                        if card_page is not page:
+                            with suppress(Exception):
+                                card_page.close()
             return 1 if failed else 0
         finally:
             if logged_in:
