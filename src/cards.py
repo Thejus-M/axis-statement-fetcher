@@ -129,6 +129,8 @@ def masked(url: str) -> str:
     """A URL for the log: the query string (it holds the one-time ssoId) is removed."""
     return re.sub(r"[?#].*$", "", url or "")[:120]
 
+def card_click(page: Page, index: int, last4: str) -> str | None:
+    page.locator(f"text=/{last4}/").first.click()  # or your existing selector
 
 def card_link(page: Page, index: int, last4: str) -> str | None:
     """The card's one-time link, for the default browser. No card tab is opened

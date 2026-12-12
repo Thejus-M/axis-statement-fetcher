@@ -48,26 +48,16 @@ def mode() -> str:
     """"chrome" (default: real Google Chrome) or "chromium" (Playwright's own, headless)."""
     return os.environ.get("AXIS_BROWSER", "chrome")
 
-
-def open_chrome(playwright: Playwright, no_emulation: bool = False):
-    """(context, page) in real Google Chrome, shown on screen. The profile folder
-    keeps Axis's cookies between runs. Closing the context ends the browser.
-    no_emulation: no viewport override; the real window size is used (the card
-    site compares the window with the page size, so emulation can look like devtools)."""
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(PROFILE_DIR, 0o700)
-    args = ["--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled"]
-    size = {"no_viewport": True} if no_emulation else {"viewport": {"width": 1366, "height": 900}}
-    if no_emulation:
-        args.append("--window-size=1366,900")
-    context = playwright.chromium.launch_persistent_context(
-        user_data_dir=str(PROFILE_DIR),
-        channel="chrome",
+def open_chrome(p):
+    """Persistent real-Chrome context. Patchright rules:
+    no viewport emulation, no route interception, no init scripts,
+    no expose_function anywhere downstream."""
+    ctx = p.chromium.launch_persistent_context(
+        user_data_dir=config.CHROME_PROFILE_DIR,   # stable dir, reused every run
+        channel="chrome",                           # real Chrome, not bundled Chromium
         headless=False,
-        ignore_default_args=["--enable-automation"],
-        chromium_sandbox=True,  # no --no-sandbox flag, so Chrome shows no warning banner
-        args=args,
-        **size,
+        no_viewport=True,
+        args=["--start-maximized"],
     )
-    page = context.pages[0] if context.pages else context.new_page()
-    return context, page
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    return ctx, page

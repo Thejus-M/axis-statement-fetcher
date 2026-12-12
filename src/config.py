@@ -9,6 +9,14 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = ROOT / "output"
 load_dotenv(ROOT / ".env")
 
+
+# Dedicated, reusable Chrome profile for automation.
+# Must NOT be your daily Chrome profile (profile lock + safety).
+CHROME_PROFILE_DIR = str(ROOT / "chrome-profile")
+
+
+
+
 LOGIN_URL = os.environ.get("AXIS_LOGIN_URL", "https://omni.axis.bank.in/axisretailbanking/")
 AXIS_USERNAME = os.environ.get("AXIS_USERNAME", "")
 AXIS_PASSWORD = os.environ.get("AXIS_PASSWORD", "")
